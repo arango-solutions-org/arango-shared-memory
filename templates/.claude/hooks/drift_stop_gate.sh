@@ -134,7 +134,7 @@ if contested_flag == "1":
     # The detail comes from the state file rather than argv: a command line contains
     # spaces and the field parsing above is cut -d' '. Failing to read it degrades to
     # the generic wording, never to a crash -- this gate must not trap a session.
-    cmd, bad_keys, code = "", "", "?"
+    cmd, bad_keys, code, still = "", "", "?", []
     try:
         sys.path.insert(0, os.path.join(root or ".", ".claude", "hooks"))
         from hook_paths import state_dir
@@ -146,12 +146,17 @@ if contested_flag == "1":
         cmd = cmd if len(cmd) <= 120 else cmd[:119] + "\u2026"
         code = c.get("exit")
         bad_keys = " ".join(c.get("keys") or [])
+        still = [str(k) for k in (c.get("checks") or []) if k]
     except Exception:
         pass
     parts.append("[SHARED-MEMORY APPLY GATE] A reuse was recorded as outcome='worked' "
                  "while this project's own checks were RED"
                  + ((f": `{cmd}` exited {code}." if code is not None
                      else f": `{cmd}` reported failures.") if cmd else ".")
+                 + ((" Still red: " + ", ".join(f"`{k}`" for k in still) + ". Re-run "
+                     + ("it" if len(still) == 1 else "each")
+                     + " on its own: a green from a line that runs several checks "
+                     "is not credited to each of them.") if still else "")
                  + " Every outcome this system has ever stored is 'worked' (288 of 288), "
                  "so a success that is merely asserted is worth nothing. Resolve it with "
                  "an ACTION, not a restatement: (a) re-run that check -- if it passes, "

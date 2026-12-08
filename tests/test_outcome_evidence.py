@@ -231,6 +231,32 @@ class TestGateBlocksOnContestedClaims(unittest.TestCase):
         self.assertIn("outcome='failed'", reason)
         self.assertIn("k1", reason)
 
+    def test_the_block_names_the_checks_still_red(self):
+        """One line ran pytest and mypy; pytest's summary said a test failed. The red is
+        filed under both, and a lone pytest run then clears pytest. The block must say
+        mypy is what is left: quoting only the original line -- pytest first -- sent an
+        agent back to the suite, already green, again and again (2026-12-08)."""
+        both = "pytest -q | tail -3; mypy app/ | tail -1"
+        self.fx.track(self.fx.repo,
+                      dict(bash(both, stdout="1 failed, 9 passed\nSuccess: no issues"),
+                           session_id="s1"))
+        self.fx.track(self.fx.repo, dict(applied("worked"), session_id="s1"))
+        reason = self.fx.stop(self.fx.repo, "s1")["reason"]
+        self.assertIn("Still red: `mypy`, `pytest`.", reason)
+        self.assertIn("Re-run each on its own", reason)
+
+        self.fx.track(self.fx.repo,
+                      dict(bash("pytest -q", stdout="10 passed"), session_id="s1"))
+        self.assertEqual(self.fx.state()["contested"]["checks"], ["mypy"])
+        reason = self.fx.stop(self.fx.repo, "s1")["reason"]
+        self.assertIn("Still red: `mypy`. Re-run it on its own", reason)
+        self.assertNotIn("`pytest`", reason.split("Still red:")[1].split(".")[0])
+
+        self.fx.track(self.fx.repo,
+                      dict(bash("mypy app/", stdout="Success: no issues found"),
+                           session_id="s1"))
+        self.assertIsNone(self.fx.state().get("contested"))
+
     def test_a_cleared_contest_lets_the_session_end(self):
         self._contest()
         self.fx.track(self.fx.repo,

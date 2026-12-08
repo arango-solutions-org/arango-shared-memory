@@ -459,10 +459,18 @@ def _refresh_contest(state):
         state.pop("contested", None)
         return None
     # The most recent still-red check speaks for the rest.
-    red = sorted(reds.values(), key=lambda e: e.get("at") or "")[-1]
+    # Oldest first; checks turned red by the same run tie on time and sort by name.
+    ordered = sorted(reds.items(), key=lambda kv: ((kv[1] or {}).get("at") or "", kv[0]))
+    red = ordered[-1][1]
     state["contested"] = {
         "keys": claimed, "cmd": red.get("cmd", ""), "exit": red.get("exit"),
         "at": red.get("at"), "claimed": "worked",
+        # Which checks are still red, by name. The command above is only the evidence
+        # that turned them red: one line running `pytest ...; mypy ...` files its red
+        # under both, and once a lone pytest run clears pytest, the gate went on
+        # quoting that line -- pytest first -- while only mypy was outstanding. The
+        # agent kept re-running the suite the message seemed to point at.
+        "checks": [_shorten(key) for key, _ in ordered],
     }
     return state["contested"]
 
