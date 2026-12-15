@@ -1109,6 +1109,100 @@ class TestSessionRecallParsing(unittest.TestCase):
         self.assertEqual(calls[0][0][4], {"pid": "demo-api", "keys": ["p1"]})
 
 
+class TestDigestCap(unittest.TestCase):
+    """REQ-030: a printed-size cap shortens the protocol before it drops a
+    higher-priority line. Drop order is the reverse of the keep order:
+    top-ranked, then feedback, then alert ids, then the staleness line."""
+
+    def setUp(self):
+        self.mod = _load_session_recall()
+
+    def _digest(self, cap, feedback=None, top=None, alerts=None):
+        return self.mod.compose_digest(
+            "[SHARED-MEMORY] Session digest for project 'demo':",
+            "  Open drift gaps: 2   Last /prd-sync: never",
+            alerts if alerts is not None else ["REQ-001", "REQ-002"],
+            "  ⚠ PRD changed since the last sync — requirements may have shifted.",
+            feedback if feedback is not None else ["    - prefer the explicit outcome"],
+            top if top is not None else ["    - [pattern/api] retry budget  (k1)"],
+            cap=cap)
+
+    def test_under_cap_keeps_the_full_protocol_and_every_section(self):
+        text, kept = self._digest(cap=10000)
+        self.assertIn("pattern you tried that did not help", text)
+        self.assertIn("⚠ PRD changed", text)
+        self.assertIn("REQ-001", text)
+        self.assertIn("prefer the explicit outcome", text)
+        self.assertIn("retry budget", text)
+        self.assertEqual(kept, 1)
+        self.assertLessEqual(len(text), 10000)
+
+    def test_cap_shortens_the_protocol_before_dropping_a_section(self):
+        full, _ = self._digest(cap=10**9)
+        short = full.replace(self.mod.PROTOCOL_FULL, self.mod.PROTOCOL_SHORT)
+        self.assertLess(len(short), len(full))
+        text, kept = self._digest(cap=len(short))
+        self.assertNotIn("pattern you tried that did not help", text)
+        self.assertIn("worked or failed", text)
+        self.assertIn("⚠ PRD changed", text)
+        self.assertIn("REQ-001", text)
+        self.assertIn("prefer the explicit outcome", text)
+        self.assertEqual(kept, 1)
+
+    def test_top_ranked_drops_before_feedback_alerts_or_staleness(self):
+        feedback = ["    - " + ("f" * 40)]
+        top = ["    - " + ("t" * 40), "    - " + ("u" * 40)]
+        without_top, _ = self._digest(cap=10**9, feedback=feedback, top=[])
+        short = without_top.replace(self.mod.PROTOCOL_FULL, self.mod.PROTOCOL_SHORT)
+        text, kept = self._digest(cap=len(short), feedback=feedback, top=top)
+        self.assertEqual(kept, 0)
+        self.assertNotIn(self.mod.TOP_HEADER, text)
+        self.assertIn("ffff", text)
+        self.assertIn("REQ-001", text)
+        self.assertIn("⚠ PRD changed", text)
+
+    def test_feedback_drops_only_after_top_ranked_is_gone(self):
+        feedback = ["    - keep-me", "    - drop-me-first"]
+        top = ["    - top-line"]
+        bare, _ = self._digest(cap=10**9, feedback=[], top=[])
+        short = bare.replace(self.mod.PROTOCOL_FULL, self.mod.PROTOCOL_SHORT)
+        # Room for the feedback header and one line, not the second and not top.
+        one = short + "\n" + self.mod.FEEDBACK_HEADER + "\n    - keep-me"
+        text, kept = self._digest(cap=len(one), feedback=feedback, top=top)
+        self.assertEqual(kept, 0)
+        self.assertIn("keep-me", text)
+        self.assertNotIn("drop-me-first", text)
+        self.assertNotIn("top-line", text)
+        self.assertIn("REQ-002", text)
+        self.assertIn("⚠ PRD changed", text)
+
+    def test_an_alert_id_drops_only_after_memories_are_gone(self):
+        feedback = ["    - guidance"]
+        top = ["    - a pattern"]
+        bare, _ = self._digest(cap=10**9, feedback=[], top=[], alerts=["REQ-001"])
+        short = bare.replace(self.mod.PROTOCOL_FULL, self.mod.PROTOCOL_SHORT)
+        # A trimmed id list keeps a trailing ellipsis, so the cap has to fit
+        # "REQ-001, …" or the last id is dropped with the one that did not fit.
+        text, _kept = self._digest(cap=len(short) + len(", …"), feedback=feedback, top=top)
+        self.assertNotIn("guidance", text)
+        self.assertNotIn("a pattern", text)
+        self.assertIn("REQ-001", text)
+        self.assertNotIn("REQ-002", text)
+        self.assertIn("…", text)
+        self.assertIn("⚠ PRD changed", text)
+
+    def test_staleness_is_the_last_line_dropped(self):
+        header = "[SHARED-MEMORY] Session digest for project 'demo':"
+        gap = "  Open drift gaps: 2   Last /prd-sync: never"
+        floor = "\n".join([header, gap, self.mod.PROTOCOL_SHORT])
+        text, kept = self._digest(cap=len(floor))
+        self.assertEqual(kept, 0)
+        self.assertNotIn("⚠ PRD changed", text)
+        self.assertNotIn("REQ-001", text)
+        self.assertIn("Last /prd-sync", text)
+        self.assertIn("worked or failed", text)
+
+
 class TestSessionRecallFailOpen(TmpProject):
     def run_hook(self, with_claude_md=True):
         if not with_claude_md:
