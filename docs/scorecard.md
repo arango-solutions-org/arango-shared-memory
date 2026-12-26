@@ -1243,3 +1243,10 @@ there, if wanted, should arrive as a reviewed PR in that repo. Consequences acce
 fleet is 31/32 by design, CDF sessions follow the committed (month-stale) skill text, and
 `rollout_cursor_hooks.py` will list CDF as "would-update" on every dry run until an
 exclusion mechanism or that PR exists.
+
+**C2 superseded (2026-12-25, owner):** `contextual-data-fabric` is in the rollout again. The
+reason for the exclusion is gone: the repository is private, and it adopted the hooks through
+its own reviewed PR (#365, merged 2026-11-19). The exclusion had a cost of its own, since
+nothing reported that its copies were falling behind. It is now a *versioned* project
+(`VERSIONED_PROJECTS`): `--check` counts it, a bulk `--apply` reports `needs-pr` and writes
+nothing, and the update is a PR in that repo made with `--project <worktree> --apply`.

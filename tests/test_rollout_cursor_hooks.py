@@ -3,7 +3,10 @@
 import fnmatch
 import importlib.util
 import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,14 +80,9 @@ class TestRolloutCursorHooks(unittest.TestCase):
         self.assertIn(self.project, found)
 
     def test_excluded_projects_are_never_discovered(self):
-        """A named exclusion must survive every future --apply.
-
-        contextual-data-fabric tracks .claude/ in a public, PR-governed repo, so a
-        rollout there is an unreviewed change to published content; it was fully
-        restored on 2026-08-26 for exactly that reason. Without this, the next
-        --apply silently redoes what that restore undid.
-        """
-        excluded = Path(self.temp.name) / self.mod.EXCLUDED_PROJECTS[0]
+        """A named exclusion must survive every future --apply."""
+        self.mod.EXCLUDED_PROJECTS = ("left-alone",)
+        excluded = Path(self.temp.name) / "left-alone"
         (excluded / ".claude" / "hooks").mkdir(parents=True)
         (excluded / ".claude" / "hooks" / "session_recall.py").write_text("x\n", encoding="utf-8")
         found = self.mod.discover(Path(self.temp.name))
@@ -308,6 +306,106 @@ class TestRolloutCursorHooks(unittest.TestCase):
                             f"bootstrap_project.sh never places {name}")
         # The reconciler imports classify/enqueue, which older drift_queue.py copies lack.
         self.assertIn("drift_queue.py", self.mod.CLAUDE_HOOK_FILES)
+
+
+class TestAVersionedProjectIsReportedAndUpdatedByPullRequest(unittest.TestCase):
+    """contextual-data-fabric delivers .claude/ to its team through git.
+
+    Excluding it let its copies fall behind with nothing reporting it. Treating it like
+    the others would let the post-merge hook modify tracked files in a shared checkout.
+    """
+
+    STALE = "# an old hook\n"
+
+    def setUp(self):
+        self.mod = _load()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.versioned = self._project(self.root / self.mod.VERSIONED_PROJECTS[0])
+        self.ordinary = self._project(self.root / "ordinary")
+
+    def _project(self, path):
+        (path / ".claude" / "hooks").mkdir(parents=True)
+        (path / ".claude" / "hooks" / "session_recall.py").write_text(self.STALE, encoding="utf-8")
+        (path / ".gitignore").write_text("build/\n", encoding="utf-8")
+        # Present and stale, so refreshing it reaches the backup rule for settings too.
+        (path / ".claude" / "settings.json").write_text(
+            '{"permissions": {"allow": ["Bash(x)"]}}\n', encoding="utf-8")
+        return path
+
+    def _run(self, *args):
+        # A home with no ~/code, the default --root: not everyone keeps their repos there.
+        return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
+                              capture_output=True, text=True,
+                              env={**os.environ, "HOME": str(self.root)})
+
+    def _files(self, project):
+        return {str(p.relative_to(project)): p.read_bytes()
+                for p in project.rglob("*") if p.is_file()}
+
+    def test_a_bulk_apply_reports_it_and_writes_nothing(self):
+        before = self._files(self.versioned)
+        out = self._run("--root", self.root, "--apply")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("needs-pr=1", out.stdout)
+        self.assertEqual(self._files(self.versioned), before)
+        self.assertIn("updated=1", out.stdout, "control: the ordinary project is refreshed")
+        self.assertNotEqual((self.ordinary / ".claude/hooks/session_recall.py").read_text(
+            encoding="utf-8"), self.STALE)
+
+    def test_check_counts_it_and_names_a_fix_that_works(self):
+        self._run("--root", self.root, "--apply")
+        out = self._run("--root", self.root, "--check")
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("behind=1", out.stdout)
+        self.assertIn("--project <worktree> --apply", out.stdout)
+        self.assertNotIn("run: python3 scripts/rollout_cursor_hooks.py --apply", out.stdout,
+                         "a bulk --apply does not fix a versioned project")
+        self._run("--project", self.versioned, "--apply")
+        self.assertEqual(self._run("--root", self.root, "--check").returncode, 0)
+
+    def test_check_still_names_the_bulk_fix_for_an_ordinary_project(self):
+        self._run("--project", self.versioned, "--apply")
+        out = self._run("--root", self.root, "--check")
+        self.assertIn("run: python3 scripts/rollout_cursor_hooks.py --apply", out.stdout)
+        self.assertNotIn("--project <worktree>", out.stdout)
+
+    def test_named_it_is_refreshed_under_claude_only(self):
+        out = self._run("--project", self.versioned, "--apply")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        files = self._files(self.versioned)
+        for name in self.mod.CLAUDE_HOOK_FILES:
+            self.assertEqual(files[f".claude/hooks/{name}"],
+                             (REPO / "templates/.claude/hooks" / name).read_bytes())
+        self.assertEqual(files[".gitignore"], b"build/\n",
+                         "an ignore line would hide the next new hook from its commit")
+        self.assertEqual([f for f in files if ".pre-update." in f], [])
+        settings = json.loads(files[".claude/settings.json"])
+        self.assertEqual(settings["permissions"], {"allow": ["Bash(x)"]})
+        self.assertIn("PostToolUse", settings["hooks"], "control: settings were refreshed")
+        self.assertFalse((self.versioned / ".cursor").exists())
+        self.assertEqual(self._files(self.ordinary)[".claude/hooks/session_recall.py"],
+                         self.STALE.encode(), "--project must touch only that project")
+
+    def test_a_worktree_of_it_is_recognised_whatever_its_name(self):
+        worktree = self._project(self.root / "refresh-hooks")
+        (worktree / ".git").write_text(
+            f"gitdir: {self.versioned}/.git/worktrees/refresh-hooks\n", encoding="utf-8")
+        other = self._project(self.root / "other-worktree")
+        (other / ".git").write_text(
+            f"gitdir: {self.ordinary}/.git/worktrees/other-worktree\n", encoding="utf-8")
+        self.assertTrue(self.mod.is_versioned(worktree))
+        self.assertFalse(self.mod.is_versioned(other))
+        self._run("--project", worktree, "--apply")
+        self.assertFalse((worktree / ".cursor").exists())
+        self.assertEqual((worktree / ".gitignore").read_text(encoding="utf-8"), "build/\n")
+
+    def test_naming_a_project_does_not_override_its_opt_out(self):
+        (self.versioned / self.mod.OPT_OUT_MARKER).write_text("", encoding="utf-8")
+        before = self._files(self.versioned)
+        self.assertNotEqual(self._run("--project", self.versioned, "--apply").returncode, 0)
+        self.assertEqual(self._files(self.versioned), before)
 
 
 class TestItDoesNotAskProjectsToVersionWhatItOverwrites(unittest.TestCase):
