@@ -62,17 +62,31 @@ CLAUDE_SKILL_FILES = (
     "arangodb-visualizer-customizer/SKILL.md",
     "arangodb-visualizer-customizer/examples.md",
 )
-# Projects this tool must never touch, and why. A rollout here is not a refresh — for a
-# repo that TRACKS .claude/ in a public, PR-governed repository it is an unreviewed change
-# to published content, which is why contextual-data-fabric was fully restored on
-# 2026-08-26 (see docs/scorecard.md, C2 decision). Without this list the very next --apply
-# silently re-does what that restore undid.
+# Projects this tool must never touch. Empty since 2026-12-25, when its one entry,
+# contextual-data-fabric, moved to VERSIONED_PROJECTS below. Kept because the next
+# exclusion has to survive every future --apply, not just the one it was decided on.
 #
 # A project can also opt out on its own by creating a `.no-shared-memory-rollout` file in
 # its root — same spirit as the `.no-drift-gate` bypass. Prefer the marker for repos whose
 # owners decide for themselves; use this list when the exclusion is ours to remember.
-EXCLUDED_PROJECTS = (
-    "contextual-data-fabric",   # tracks .claude/ in a public repo; enforcement belongs in a reviewed PR there
+EXCLUDED_PROJECTS: tuple[str, ...] = ()
+# Projects that deliver .claude/ to their team through git, so an update is a pull request
+# there and not a file copy here. contextual-data-fabric adopted the hooks that way in its
+# #365. Every worktree and every teammate's clone runs the copy on its own branch, so
+# writing to one checkout reaches nobody else, and leaves tracked files modified under
+# whoever is working in it.
+#
+# They are discovered and reported like any other project: exclusion is what let this one
+# fall behind unseen. What differs is the write:
+#   - a bulk --apply (which the post-merge hook runs unattended) reports "needs-pr" and
+#     writes nothing; `--project <checkout> --apply` writes, normally to a worktree on a
+#     branch meant for review;
+#   - only .claude/ is managed. No ignore lines, because ignoring a file a team receives
+#     through git hides the next new hook from the commit that should carry it. No
+#     .pre-update backups, because git has the history. No .cursor/, which such a project
+#     adopts by choice.
+VERSIONED_PROJECTS = (
+    "contextual-data-fabric",
 )
 OPT_OUT_MARKER = ".no-shared-memory-rollout"
 # This tool OWNS these paths: it overwrites them from templates/ on every run. A
@@ -161,6 +175,19 @@ def is_linked_worktree(here: Path) -> bool:
     except OSError:
         return False
     return line.startswith("gitdir:") and "/worktrees/" in line.replace(os.sep, "/")
+
+
+def is_versioned(project: Path) -> bool:
+    """True for a VERSIONED_PROJECTS checkout, including a linked worktree of one.
+
+    A worktree's directory can have any name, so it is identified by the repository
+    its .git file points into: <repo>/.git/worktrees/<name>.
+    """
+    name = project.name
+    if is_linked_worktree(project):
+        gitdir = (project / ".git").read_text(encoding="utf-8").strip()[len("gitdir:"):]
+        name = Path(gitdir.strip()).parents[2].name
+    return name in VERSIONED_PROJECTS
 
 
 def is_template_source(here: Path) -> bool:
@@ -364,19 +391,24 @@ def install(project: Path, *, apply: bool, stamp: str) -> tuple[str, list[str]]:
     if any(line not in set(current_ignore.splitlines()) for line in IGNORE_LINES):
         changes.append(".gitignore")
 
+    versioned = is_versioned(project)
+    if versioned:
+        changes = [change for change in changes if change.startswith(".claude/")]
+
     if not changes:
         return "unchanged", []
     if not apply:
         return "would-update", changes
 
-    hooks_dir.mkdir(parents=True, exist_ok=True)
+    if not versioned:
+        hooks_dir.mkdir(parents=True, exist_ok=True)
     claude_hooks_dir.mkdir(parents=True, exist_ok=True)
     if ".cursor/hooks.json" in changes:
         if hooks_json.exists():
             _backup(hooks_json, stamp)
         _write_json(hooks_json, merged)
     if ".claude/settings.json" in changes:
-        if claude_settings.exists():
+        if claude_settings.exists() and not versioned:
             _backup(claude_settings, stamp)
         _write_json(claude_settings, merged_claude)
     for name in CURSOR_HOOK_FILES:
@@ -405,7 +437,7 @@ def install(project: Path, *, apply: bool, stamp: str) -> tuple[str, list[str]]:
             continue
         src = CLAUDE_TEMPLATE_ROOT / "hooks" / name
         dst = claude_hooks_dir / name
-        if dst.exists():
+        if dst.exists() and not versioned:
             _backup(dst, stamp)
         shutil.copy2(src, dst)
         dst.chmod(dst.stat().st_mode | stat.S_IXUSR)
@@ -415,7 +447,7 @@ def install(project: Path, *, apply: bool, stamp: str) -> tuple[str, list[str]]:
         src = CLAUDE_TEMPLATE_ROOT / "skills" / rel
         dst = claude_skills_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        if dst.exists():
+        if dst.exists() and not versioned:
             _backup(dst, stamp)
         shutil.copy2(src, dst)
         # deliberately no chmod +x: skills are documents plus check_evidence.py, which is
@@ -451,6 +483,17 @@ def stale_projects(root: Path) -> tuple[list[tuple[Path, list[str]]],
     return stale, errored, len(projects)
 
 
+def _print_fix(stale: list[Path]) -> None:
+    """The command that fixes each kind of stale project; --apply skips versioned ones."""
+    if any(not is_versioned(project) for project in stale):
+        print("run: python3 scripts/rollout_cursor_hooks.py --apply")
+    for project in stale:
+        if is_versioned(project):
+            print(f"{project.name} versions these files: on a branch in a worktree of it, run "
+                  "python3 scripts/rollout_cursor_hooks.py --project <worktree> --apply, "
+                  "then open a pull request there")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path("~/code").expanduser())
@@ -458,9 +501,15 @@ def main() -> int:
     parser.add_argument("--check", action="store_true",
                         help="report only projects that are behind, and exit non-zero "
                              "if any are (1 = stale, 2 = error). For cron and CI.")
+    parser.add_argument("--project", type=Path,
+                        help="refresh this one checkout instead of scanning --root. The only "
+                             "way to write to a versioned project (see VERSIONED_PROJECTS).")
     args = parser.parse_args()
     if args.check and args.apply:
         parser.error("--check reports; it never writes. Drop one of --check/--apply.")
+    if args.check and args.project:
+        parser.error("--check scans the estate. For one checkout, use --project alone "
+                     "(a dry run).")
 
     root = args.root.expanduser().resolve()
     if not root.is_dir():
@@ -477,15 +526,26 @@ def main() -> int:
         if errored:
             return 2
         if stale:
-            print("run: python3 scripts/rollout_cursor_hooks.py --apply")
+            _print_fix([project for project, _ in stale])
             return 1
         return 0
 
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    projects = discover(root)
+    if args.project:
+        project = args.project.expanduser().resolve()
+        if not is_bootstrapped(project):
+            parser.error(f"not a bootstrapped project: {project}")
+        if project.name in EXCLUDED_PROJECTS or (project / OPT_OUT_MARKER).is_file():
+            parser.error(f"excluded from the rollout: {project}")
+        projects = [project]
+    else:
+        projects = discover(root)
     counts: dict[str, int] = {}
     for project in projects:
-        status, changes = install(project, apply=args.apply, stamp=stamp)
+        needs_pr = not args.project and is_versioned(project)
+        status, changes = install(project, apply=args.apply and not needs_pr, stamp=stamp)
+        if needs_pr and status == "would-update":
+            status = "needs-pr"
         counts[status] = counts.get(status, 0) + 1
         suffix = f": {', '.join(changes)}" if changes else ""
         print(f"{status:12} {project}{suffix}")

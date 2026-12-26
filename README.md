@@ -100,6 +100,10 @@ python3 ~/code/arango-shared-memory/scripts/rollout_cursor_hooks.py --apply
 # Are they still current? Exits 1 if any project is behind, 2 if one is unreadable.
 python3 ~/code/arango-shared-memory/scripts/rollout_cursor_hooks.py --check
 
+# A project that versions .claude/ for its team (contextual-data-fabric) is reported as
+# "needs-pr" and never written by a bulk --apply. Refresh a branch of it, then open a PR there:
+python3 ~/code/arango-shared-memory/scripts/rollout_cursor_hooks.py --project <worktree> --apply
+
 # Better: stop having to remember. Makes a merge that changes templates/ deploy itself.
 ~/code/arango-shared-memory/scripts/install_rollout_on_merge.sh
 ```

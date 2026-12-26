@@ -247,8 +247,8 @@ def report_deployed_hooks(root=None) -> None:
             print(f"      {YELLOW}behind: {project.name}: {', '.join(changes)}{RESET}")
         if len(stale) > 10:
             print(f"      {YELLOW}... and {len(stale) - 10} more{RESET}")
-        print(f"      {YELLOW}run: python3 scripts/rollout_cursor_hooks.py --apply"
-              f"{RESET}")
+        print(f"      {YELLOW}run: python3 scripts/rollout_cursor_hooks.py --check"
+              f"  (names the fix for each){RESET}")
 
 
 def main() -> int:
