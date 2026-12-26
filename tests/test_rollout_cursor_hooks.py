@@ -3,6 +3,7 @@
 import fnmatch
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -334,8 +335,10 @@ class TestAVersionedProjectIsReportedAndUpdatedByPullRequest(unittest.TestCase):
         return path
 
     def _run(self, *args):
+        # A home with no ~/code, the default --root: not everyone keeps their repos there.
         return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True,
+                              env={**os.environ, "HOME": str(self.root)})
 
     def _files(self, project):
         return {str(p.relative_to(project)): p.read_bytes()

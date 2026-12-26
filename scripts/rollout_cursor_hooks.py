@@ -512,7 +512,7 @@ def main() -> int:
                      "(a dry run).")
 
     root = args.root.expanduser().resolve()
-    if not root.is_dir():
+    if not args.project and not root.is_dir():
         parser.error(f"scan root does not exist: {root}")
 
     if args.check:
