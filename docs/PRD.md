@@ -70,8 +70,15 @@ Status legend used by audits: IMPLEMENTED / PARTIAL / MISSING / TEST-ONLY / SKIP
 ## 4. Session-start recall
 
 - **REQ-030** Bootstrapped projects MUST inject a shared-memory digest at session start
-  (SessionStart hook): open drift alerts, last sync time, top-ranked relevant memories
-  for the project/type, and all `feedback` memories scoped to the project.
+  (SessionStart hook). The digest is a bounded selection: the PRD-staleness line
+  (REQ-032), at most 10 open drift alerts, the last sync time, at most 5 `feedback`
+  memories scoped to the project (importance, then recency), and at most 5 top-ranked
+  memories for the project or project type. That list is the priority order, not the
+  display order. When a printed-size cap binds, shorten the protocol sentence before
+  dropping any line, then drop the lowest priority first: top-ranked memories (lowest
+  ranked first), then feedback memories, then alerts, then the staleness line. The
+  open-gap count and the last sync time are never dropped. Other memory types stay
+  eligible for the top-ranked slots (REQ-013).
 - **REQ-031** The recall hook MUST fail open: if ArangoDB is unreachable or credentials
   are absent, it exits silently within its timeout and the session starts normally.
 - **REQ-032** The recall hook MUST detect PRD staleness: if the hash of the project's

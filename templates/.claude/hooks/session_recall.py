@@ -33,6 +33,84 @@ from hook_paths import agent_doc_paths  # noqa: E402
 SERVER_ID = "arangodb-memory-mcp"
 TIMEOUT = 4  # seconds per HTTP call; the whole hook budget is ~10s
 
+# REQ-030. A full digest — 10 alert ids, 5 feedback lines at the 140/160
+# truncation, 5 top-ranked lines, and the long protocol sentence — is about
+# 3,000 characters. 2,400 leaves a short digest intact and binds once feedback
+# and the top-ranked section are both full, which is when this text starts
+# competing with the user's task.
+DIGEST_CHAR_CAP = 2400
+
+PROTOCOL_FULL = (
+    "  Protocol: /pattern-search before solving (filter memory_type=feedback for "
+    "guidance or pattern for solutions) -> pattern-applied immediately for any "
+    "result actually reused, with outcome='worked' or outcome='failed' (a "
+    "pattern you tried that did not help is a real signal — record it) -> "
+    "/pattern-save after -> /prd-sync before ending a "
+    "session that touched implementation files."
+)
+PROTOCOL_SHORT = (
+    "  Protocol: /pattern-search before solving -> pattern-applied with outcome "
+    "worked or failed -> /pattern-save -> /prd-sync if implementation files changed."
+)
+FEEDBACK_HEADER = "  Feedback memories for this project (follow these):"
+TOP_HEADER = "  Top relevant memories (details: /pattern-search <problem>):"
+
+
+def compose_digest(header, gap_prefix, alert_ids, staleness, feedback_lines,
+                   top_lines, cap=DIGEST_CHAR_CAP, gap_suffix=""):
+    """Render the digest, dropping the lowest-priority lines once ``cap`` binds.
+
+    Keep order (REQ-030): the staleness line, then alert ids, then feedback,
+    then top-ranked memories. The protocol sentence shortens before any of
+    those are dropped. The gap line is ``gap_prefix`` (the open-gap count),
+    then the alert ids, then ``gap_suffix`` (the last sync time); the prefix
+    and suffix always stay. Returns ``(text, kept_top)`` where ``kept_top``
+    is how many top-ranked lines survived, so the recall log records what the
+    session actually saw.
+    """
+    original_alerts = list(alert_ids)
+
+    def render(protocol, alerts, feedback, top, stale):
+        lines = [header]
+        gap = gap_prefix
+        if alerts:
+            shown = ", ".join(alerts)
+            if len(alerts) < len(original_alerts):
+                shown += ", …"
+            gap += " — " + shown
+        lines.append(gap + gap_suffix)
+        if stale:
+            lines.append(stale)
+        if feedback:
+            lines.append(FEEDBACK_HEADER)
+            lines.extend(feedback)
+        if top:
+            lines.append(TOP_HEADER)
+            lines.extend(top)
+        lines.append(protocol)
+        return "\n".join(lines)
+
+    alerts = list(original_alerts)
+    feedback = list(feedback_lines)
+    top = list(top_lines)
+    stale = staleness
+    text = render(PROTOCOL_FULL, alerts, feedback, top, stale)
+    if len(text) <= cap:
+        return text, len(top)
+    text = render(PROTOCOL_SHORT, alerts, feedback, top, stale)
+    while len(text) > cap and top:
+        top.pop()
+        text = render(PROTOCOL_SHORT, alerts, feedback, top, stale)
+    while len(text) > cap and feedback:
+        feedback.pop()
+        text = render(PROTOCOL_SHORT, alerts, feedback, top, stale)
+    while len(text) > cap and alerts:
+        alerts.pop()
+        text = render(PROTOCOL_SHORT, alerts, feedback, top, stale)
+    if len(text) > cap and stale:
+        text = render(PROTOCOL_SHORT, alerts, feedback, top, None)
+    return text, len(top)
+
 
 def parse_claude_md(path=None):
     """Extract PROJECT_ID / PROJECT_TYPE / PRD_FILE from the project's agent-doc.
@@ -211,46 +289,40 @@ def main() -> int:
           RETURN {key: p._key, cat: p.problem_category, type: p.memory_type,
                   "desc": p.problem_description}""",
               {"pid": pid, "ptype": cfg.get("project_type", "other")}, insecure)
-    try:
-        log_recall(host, db, auth, pid, [item["key"] for item in top if item.get("key")],
-                   insecure)
-    except Exception:  # noqa: BLE001 - telemetry must not suppress the digest
-        pass
-
-    lines = [f"[SHARED-MEMORY] Session digest for project '{pid}':"]
-    lines.append(f"  Open drift gaps: {len(alerts)}"
-                 + (" — " + ", ".join(a["req"] or "?" for a in alerts) if alerts else "")
-                 + f"   Last /prd-sync: {reg.get('last_sync') or 'never'}")
-
+    staleness = None
     prd_file = cfg.get("prd_file") or reg.get("prd_path")
     if prd_file:
         current = sha256_file(prd_file)
         stored = reg.get("prd_sha256")
         if current and stored and current != stored:
-            lines.append("  ⚠ PRD changed since the last sync — requirements may have "
+            staleness = ("  ⚠ PRD changed since the last sync — requirements may have "
                          "shifted; run /prd-sync.")
         elif current and not stored:
-            lines.append("  PRD baseline not recorded yet — run /prd-sync once to store it.")
+            staleness = "  PRD baseline not recorded yet — run /prd-sync once to store it."
 
-    if feedback:
-        lines.append("  Feedback memories for this project (follow these):")
-        for f in feedback:
-            how = f" — apply: {f['how']}" if f.get("how") else ""
-            lines.append(f"    - {(f['desc'] or '')[:140]}{how[:160]}")
+    feedback_lines = []
+    for item in feedback:
+        how = f" — apply: {item['how']}" if item.get("how") else ""
+        feedback_lines.append(f"    - {(item['desc'] or '')[:140]}{how[:160]}")
+    top_lines = []
+    for item in top:
+        tag = f"{item.get('type') or 'pattern'}/{item.get('cat') or '?'}"
+        top_lines.append(
+            f"    - [{tag}] {(item['desc'] or '')[:120]}  ({item['key']})")
 
-    if top:
-        lines.append("  Top relevant memories (details: /pattern-search <problem>):")
-        for t in top:
-            tag = f"{t.get('type') or 'pattern'}/{t.get('cat') or '?'}"
-            lines.append(f"    - [{tag}] {(t['desc'] or '')[:120]}  ({t['key']})")
-
-    lines.append("  Protocol: /pattern-search before solving (filter memory_type=feedback for "
-                 "guidance or pattern for solutions) -> pattern-applied immediately for any "
-                 "result actually reused, with outcome='worked' or outcome='failed' (a "
-                 "pattern you tried that did not help is a real signal — record it) -> "
-                 "/pattern-save after -> /prd-sync before ending a "
-                 "session that touched implementation files.")
-    print("\n".join(lines))
+    text, kept_top = compose_digest(
+        f"[SHARED-MEMORY] Session digest for project '{pid}':",
+        f"  Open drift gaps: {len(alerts)}",
+        [a.get("req") or "?" for a in alerts],
+        staleness, feedback_lines, top_lines,
+        gap_suffix=f"   Last /prd-sync: {reg.get('last_sync') or 'never'}")
+    try:
+        log_recall(host, db, auth, pid,
+                   [item["key"] for item in top[:kept_top] if item.get("key")],
+                   insecure)
+    except Exception:  # noqa: BLE001 - telemetry must not suppress the digest
+        pass
+    print(text)
     return 0
 
 
