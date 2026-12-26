@@ -135,6 +135,7 @@ place ".claude/hooks/pattern_apply_tracker.py" 0
 place ".claude/hooks/dismiss_surfaced.py" 0
 place ".claude/skills/prd-sync/SKILL.md" 0
 place ".claude/skills/prd-sync/check_evidence.py" 0
+place ".claude/skills/prd-sync/sweep_alerts.py" 0
 place ".claude/skills/pattern-save/SKILL.md" 0
 place ".claude/skills/pattern-search/SKILL.md" 0
 place ".claude/skills/arangodb-visualizer-customizer/SKILL.md" 0
