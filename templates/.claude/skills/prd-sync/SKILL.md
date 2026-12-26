@@ -175,6 +175,58 @@ the command you are about to run still shows a literal `${CLAUDE_SKILL_DIR}`, th
 was loaded by something that does not substitute it -- use the path this skill was read
 from instead.) The same applies to the hooks command in Phase 6c.
 
+### Phase 2.6 — Sweep the open drift alerts' citations (the other half of every sweep)
+
+Phase 2.5 checks the citations this audit writes. The open drift alerts carry citations
+written by earlier audits, and every edit to a cited file moves them too. A PR that edits
+code sweeps the PRD, because the PRD is in its diff, and skips the alerts, because nothing in
+the diff points at them. Run the sweep on every sync, in both modes:
+
+```bash
+python3 "${CLAUDE_SKILL_DIR}/sweep_alerts.py" --from-db --base "origin/${DEFAULT}"
+```
+
+It fetches this project's open alerts itself, with the credentials the SessionStart hook
+uses, so its coverage does not depend on anyone transcribing them. If it exits 2 with a
+fetch error, run the Phase 1 alerts query through MCP instead and pipe the rows in on stdin
+as `{"alerts": [{"req_id", "evidence", "commit"}, ...]}`. Drop `--base` when there is no
+`origin`.
+
+For each alert, stage 1 asks git whether each cited file has changed since the alert's
+stamped `commit`. Only for files that have, stage 2 maps the cited line from that commit
+to the working tree. Each alert comes back with one `status`:
+
+- **`clean`**: every citation is `unchanged` or `intact`. Nothing moved.
+- **`remap`**: some citations are `displaced`, and `suggested_evidence` is the alert's
+  evidence text with the new line numbers swapped in. The cited line is byte-identical at
+  its new position, so the remap is already verified. Apply it in Phase 4.
+- **`needs_look`**: a cited line was `edited`, or a citation is `unverifiable` (no stamp, a
+  stamp this clone does not have, a path the stamp does not contain, a deleted file).
+  Re-find the symbol by grep, put the corrected citation through `check_evidence.py`
+  (Phase 2.5, term required), and only then re-cite it in Phase 4. An `edited` line can
+  also mean the gap itself changed: re-audit the requirement rather than only the pointer.
+
+`restamp` is the `{branch, commit}` to record when re-citing or re-verifying an alert. It
+is `null`, with `restamp_blocked` saying why, unless every cited file in the working tree
+is identical to `--base`. So it always names a commit on the default branch, whose line
+numbers match the citations. Do **not** use Phase 0's `COMMIT` for these writes. A branch
+commit can be squash-merged away and never reach the default branch, and then the next
+sweep has no baseline: the alert's stamp names a commit that does not exist.
+
+`term_hint` and `term_found` are advisory. The hint is the identifier the alert's prose
+put beside the citation, and that is often the enclosing function rather than the cited
+symbol, so a `false` there is a prompt to re-read, not a failure. The verdict comes from
+the line map. That is deliberate: a term check passes a line within `TERM_CONTEXT` of the
+symbol, so a displacement of one to three lines verifies green under it. The line map has
+no such window.
+
+> **Why this is a step and not a caution.** On one project the alerts half of a citation
+> sweep was skipped by four consecutive PRs. In one of them the agent was editing the
+> alerts around FR-72, whose own text said "sweep both" in capitals. The lesson had been
+> written into the very record it was about, and it still recurred. A remembered caution
+> fails exactly when the agent is not already looking at alerts, so the sweep runs every
+> time instead.
+
 ### Phase 3 — Drift report
 
 Emit a structured report:
@@ -262,6 +314,27 @@ commit: "<COMMIT from Phase 0>"
 > If your MCP server predates `save-drift-alert`, reload it; as a last resort you
 > can still `upsert-document` into `drift_alerts`, but that leaves the alert an
 > orphan until `phase2_setup.py` next runs.
+
+**Act on the Phase 2.6 sweep.** These writes carry the sweep's `restamp`, not Phase 0's
+`branch`/`commit`. When `restamp` is `null`, write nothing for that alert and report
+`restamp_blocked`. The next sweep from the default branch will pick it up.
+
+- **`remap`**: re-cite it. Pass `evidence: <suggested_evidence>`, and put a one-line
+  re-cite note at the front of `gap_description` (old → new pointer, and the commit or PR
+  that moved it). Keep the earlier history after that note. `gap_description` is
+  replaced, not merged, so the history must be in the value you pass.
+- **`clean`**: advance the stamp only. Pass `req_id`, `status: "open"` and the `restamp`
+  `branch`/`commit`, and nothing else; the evidence and description are kept. This is
+  what keeps the next stage 1 cheap. An alert left stamped at an old commit is flagged
+  again on every sync that touches its files, even when nothing in it moved, and a check
+  that flags everything soon gets ignored.
+- **`needs_look`**: re-cite only after the Phase 2.6 instructions for it have passed
+  `check_evidence.py`. Until then, list it in the report under its own heading.
+  Do not close an alert because its pointer broke. A broken pointer says where the code
+  went, not that the gap is gone.
+
+Then add a line to the drift report: `ALERT SWEEP: <n> clean | <n> remapped | <n> need a
+look`, naming each remapped or blocked alert.
 
 ### Phase 4b — Persist PRD patches (reverse drift)
 
@@ -426,6 +499,8 @@ not finish, so the gate should still fire. Do not clear it early to silence the 
   no override flag. That includes drift alerts: **never persist an alert whose evidence has no
   term**, since a termless citation is only range-checked and so was never really verified.
 - Never skip Phase 2 — even if you believe the code is aligned, grep it.
+- Never skip the Phase 2.6 alert sweep. A citation sweep that covers the PRD but not
+  the open alerts is half a sweep.
 - OUTDATED-PRD produces a proposed patch, never a silent absorption of the divergence and
   never an unapproved PRD edit.
 - If the PRD itself is ambiguous, note the ambiguity in the drift report AND record it as a
