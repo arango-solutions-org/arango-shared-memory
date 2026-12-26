@@ -5,7 +5,9 @@ block/allow/bypass rails, and session_recall.py's CLAUDE.md parsing + fail-open
 guarantee. Run from the repo root:  python3 -m unittest discover tests
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -1120,12 +1122,25 @@ class TestDigestCap(unittest.TestCase):
     def _digest(self, cap, feedback=None, top=None, alerts=None):
         return self.mod.compose_digest(
             "[SHARED-MEMORY] Session digest for project 'demo':",
-            "  Open drift gaps: 2   Last /prd-sync: never",
+            "  Open drift gaps: 2",
             alerts if alerts is not None else ["REQ-001", "REQ-002"],
             "  ⚠ PRD changed since the last sync — requirements may have shifted.",
             feedback if feedback is not None else ["    - prefer the explicit outcome"],
             top if top is not None else ["    - [pattern/api] retry budget  (k1)"],
-            cap=cap)
+            cap=cap, gap_suffix="   Last /prd-sync: never")
+
+    def test_alert_ids_sit_between_the_count_and_the_sync_time(self):
+        text, _ = self._digest(cap=10**9)
+        self.assertIn("  Open drift gaps: 2 — REQ-001, REQ-002   Last /prd-sync: never", text)
+
+    def test_the_lowest_ranked_top_memory_drops_first(self):
+        top = ["    - first-ranked", "    - second-ranked"]
+        with_first, _ = self._digest(cap=10**9, top=top[:1])
+        short = with_first.replace(self.mod.PROTOCOL_FULL, self.mod.PROTOCOL_SHORT)
+        text, kept = self._digest(cap=len(short), top=top)
+        self.assertEqual(kept, 1)
+        self.assertIn("first-ranked", text)
+        self.assertNotIn("second-ranked", text)
 
     def test_under_cap_keeps_the_full_protocol_and_every_section(self):
         text, kept = self._digest(cap=10000)
@@ -1201,6 +1216,51 @@ class TestDigestCap(unittest.TestCase):
         self.assertNotIn("REQ-001", text)
         self.assertIn("Last /prd-sync", text)
         self.assertIn("worked or failed", text)
+
+    def test_the_recall_log_records_only_the_memories_printed(self):
+        """main() must log the top-ranked keys the cap kept, not every key fetched."""
+        mod = self.mod
+        top_rows = [{"key": f"k{n}", "cat": "api", "type": "pattern",
+                     "desc": f"memory number {n}"} for n in range(1, 6)]
+
+        def fake_aql(_host, _db, _auth, query, *_args, **_kwargs):
+            if "project_registry" in query:
+                return [{"last_sync": "2026-12-01T00:00:00Z"}]
+            if "drift_alerts" in query:
+                return []
+            if 'memory_type == "feedback"' in query:
+                return []
+            return top_rows
+
+        logged = []
+        original = {name: getattr(mod, name) for name in (
+            "parse_claude_md", "capture_queue_notice", "aql", "log_recall",
+            "compose_digest")}
+        compose = mod.compose_digest
+        # Room for the header, the gap line, two top-ranked lines and the short
+        # protocol: three of the five fetched memories are cut.
+        mod.parse_claude_md = lambda *a, **k: {"project_id": "demo", "project_type": "other"}
+        mod.capture_queue_notice = lambda: None
+        mod.aql = fake_aql
+        mod.log_recall = lambda _h, _d, _a, _pid, keys, *_rest: logged.append(list(keys))
+        bare, _ = compose("[SHARED-MEMORY] Session digest for project 'demo':",
+                          "  Open drift gaps: 0", [], None, [],
+                          [f"    - [pattern/api] memory number {n}  (k{n})" for n in (1, 2)],
+                          cap=10**9, gap_suffix="   Last /prd-sync: 2026-12-01T00:00:00Z")
+        cap = len(bare.replace(mod.PROTOCOL_FULL, mod.PROTOCOL_SHORT))
+        mod.compose_digest = lambda *a, **k: compose(*a, **{**k, "cap": cap})
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(mod.main(), 0)
+        finally:
+            for name, value in original.items():
+                setattr(mod, name, value)
+        printed = out.getvalue()
+        self.assertIn("(k1)", printed)
+        self.assertIn("(k2)", printed)
+        self.assertNotIn("(k3)", printed)
+        self.assertEqual(logged, [["k1", "k2"]])
 
 
 class TestSessionRecallFailOpen(TmpProject):

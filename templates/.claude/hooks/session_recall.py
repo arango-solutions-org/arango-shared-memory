@@ -57,13 +57,14 @@ TOP_HEADER = "  Top relevant memories (details: /pattern-search <problem>):"
 
 
 def compose_digest(header, gap_prefix, alert_ids, staleness, feedback_lines,
-                   top_lines, cap=DIGEST_CHAR_CAP):
+                   top_lines, cap=DIGEST_CHAR_CAP, gap_suffix=""):
     """Render the digest, dropping the lowest-priority lines once ``cap`` binds.
 
     Keep order (REQ-030): the staleness line, then alert ids, then feedback,
     then top-ranked memories. The protocol sentence shortens before any of
-    those are dropped. ``gap_prefix`` carries the open-gap count and the last
-    sync time, and it stays. Returns ``(text, kept_top)`` where ``kept_top``
+    those are dropped. The gap line is ``gap_prefix`` (the open-gap count),
+    then the alert ids, then ``gap_suffix`` (the last sync time); the prefix
+    and suffix always stay. Returns ``(text, kept_top)`` where ``kept_top``
     is how many top-ranked lines survived, so the recall log records what the
     session actually saw.
     """
@@ -77,7 +78,7 @@ def compose_digest(header, gap_prefix, alert_ids, staleness, feedback_lines,
             if len(alerts) < len(original_alerts):
                 shown += ", …"
             gap += " — " + shown
-        lines.append(gap)
+        lines.append(gap + gap_suffix)
         if stale:
             lines.append(stale)
         if feedback:
@@ -311,9 +312,10 @@ def main() -> int:
 
     text, kept_top = compose_digest(
         f"[SHARED-MEMORY] Session digest for project '{pid}':",
-        f"  Open drift gaps: {len(alerts)}   Last /prd-sync: {reg.get('last_sync') or 'never'}",
+        f"  Open drift gaps: {len(alerts)}",
         [a.get("req") or "?" for a in alerts],
-        staleness, feedback_lines, top_lines)
+        staleness, feedback_lines, top_lines,
+        gap_suffix=f"   Last /prd-sync: {reg.get('last_sync') or 'never'}")
     try:
         log_recall(host, db, auth, pid,
                    [item["key"] for item in top[:kept_top] if item.get("key")],
