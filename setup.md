@@ -189,7 +189,8 @@ This installs (from `templates/`, filling placeholders) and git-ignores the pers
   queues code AND PRD edits), `drift_stop_gate.sh` (Stop gate: blocks once while the queue is
   non-empty), and `pattern_apply_tracker.py` (searched→applied attribution; all hooks fail open)
 - `.claude/skills/{prd-sync,pattern-save,pattern-search}/` — the skills (current versions),
-  including `prd-sync/check_evidence.py` (the mechanical evidence gate)
+  including `prd-sync/check_evidence.py` (the mechanical evidence gate) and
+  `prd-sync/sweep_alerts.py` (the open-alert citation sweep)
 - `.cursor/rules/workflow.mdc` — Cursor workflow guidance
 - `.cursor/hooks.json` + `.cursor/hooks/` — Cursor-native digest, drift queue, apply-attribution,
   and one-pass Stop enforcement

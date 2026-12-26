@@ -11,7 +11,8 @@ cross-project capabilities, backed by ArangoDB:
    classifies every requirement IMPLEMENTED / PARTIAL / MISSING / TEST-ONLY / OUTDATED-PRD,
    tracks open gaps in `drift_alerts`, and proposes reviewed PRD patches (`prd_patches`) when the
    code has legitimately outgrown the spec. Every IMPLEMENTED claim is mechanically verified
-   (`check_evidence.py`) before it is persisted.
+   (`check_evidence.py`) before it is persisted, and every sync sweeps the open alerts' own
+   citations for lines that moved since they were stamped (`sweep_alerts.py`).
 2. **Shared memory with a taxonomy** (`/pattern-search`, `/pattern-save`) — a `shared_patterns`
    store of verified solutions plus `feedback` / `user` / `project` / `reference` memories,
    usable from any project and filterable by `memory_type`. Retrieval is **hybrid** (semantic vector + BM25 keyword, RRF-fused,
@@ -220,7 +221,7 @@ scripts/
 eval/golden_queries.json       The golden query set (grow it as important patterns are saved)
 templates/                     Source of truth for CLAUDE.md, Cursor/Claude hooks (session recall,
                                drift queue, capture miner, apply attribution, stop gate), and skills incl.
-                               check_evidence.py
+                               check_evidence.py and sweep_alerts.py
 tests/                         DB-free test suite: python3 -m unittest discover tests
 ```
 

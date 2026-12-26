@@ -57,6 +57,7 @@ CURSOR_RULE_FILES = (
 CLAUDE_SKILL_FILES = (
     "prd-sync/SKILL.md",
     "prd-sync/check_evidence.py",
+    "prd-sync/sweep_alerts.py",
     "pattern-save/SKILL.md",
     "pattern-search/SKILL.md",
     "arangodb-visualizer-customizer/SKILL.md",
