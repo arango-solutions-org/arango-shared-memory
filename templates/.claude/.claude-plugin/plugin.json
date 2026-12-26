@@ -1,0 +1,11 @@
+{
+  "name": "shared-memory",
+  "description": "Cross-project shared memory in ArangoDB plus PRD-drift enforcement: session recall digest, pattern search/save with reuse attribution, drift queue and Stop gate, and the /prd-sync audit with mechanical evidence verification.",
+  "author": {
+    "name": "arango-solutions-org"
+  },
+  "homepage": "https://github.com/arango-solutions-org/arango-shared-memory",
+  "repository": "https://github.com/arango-solutions-org/arango-shared-memory",
+  "license": "MIT",
+  "keywords": ["memory", "arangodb", "prd", "drift", "hooks"]
+}

@@ -13,10 +13,18 @@
 
 INPUT=$(cat 2>/dev/null || true)
 
-# The checkout these hooks are installed in (<root>/.claude/hooks/<this file>). In a git
-# worktree the cwd is the worktree, which has no .claude/hooks of its own, so sibling
-# scripts are run from here, never by a cwd-relative path. Empty on failure, which makes
-# the reconciler call below fail, and that fails open like every other step.
+# Two different directories, which used to be derived as one.
+#   HOOK_DIR  where this script and its siblings are installed. Copied into a project
+#             that is <checkout>/.claude/hooks; shipped as a Claude Code plugin it is
+#             <plugin root>/hooks, nowhere near the project. Sibling scripts are run from
+#             here, never by a cwd-relative path: a git worktree has no .claude/hooks.
+#   ROOT      the checkout a copied install lives in, two levels up. Only meaningful for
+#             the copied install, where it is the main checkout whose .no-drift-gate also
+#             covers its worktrees. Under a plugin it names a directory in the plugin
+#             cache, which never holds a bypass file, so checking it there is harmless.
+# Empty on failure, which makes the reconciler call below fail, and that fails open like
+# every other step.
+HOOK_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." 2>/dev/null && pwd)
 
 STOP_ACTIVE=$(printf '%s' "$INPUT" | python3 -c '
@@ -27,7 +35,8 @@ except Exception:
     print("0")' 2>/dev/null || echo 0)
 [ "$STOP_ACTIVE" = "1" ] && exit 0
 
-if [ -f .no-drift-gate ] || { [ -n "$ROOT" ] && [ -f "$ROOT/.no-drift-gate" ]; }; then
+if [ -f .no-drift-gate ] || { [ -n "$ROOT" ] && [ -f "$ROOT/.no-drift-gate" ]; } \
+   || { [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -f "$CLAUDE_PROJECT_DIR/.no-drift-gate" ]; }; then
   COUNT=0
 else
   # Recover edits the PostToolUse hook could not see before counting. It fires on
@@ -40,7 +49,7 @@ else
   # >&2 keeps the reconciler's notice AND any traceback visible; >/dev/null 2>&1
   # would silence both, and a hook that hides its own crashes is what caused
   # three multi-day outages here.
-  python3 "$ROOT/.claude/hooks/reconcile_drift_queue.py" >&2 || true
+  python3 "$HOOK_DIR/reconcile_drift_queue.py" >&2 || true
   COUNT=$(ls .prd-drift-queue 2>/dev/null | wc -l | tr -d ' ')
 fi
 case "$COUNT" in ''|*[!0-9]*) exit 0;; esac
@@ -64,10 +73,10 @@ try:
     # been applied or let the session end with keys unresolved (r2g, 2026-11-12).
     # Importing hook_paths keeps the one definition shared; if it is missing (an old
     # install), fall back to the previous cwd-relative behaviour rather than failing.
-    # ROOT comes in as argv[1]: __file__ does not exist under `python3 -c`, so
+    # HOOK_DIR comes in as argv[1]: __file__ does not exist under `python3 -c`, so
     # deriving the hooks directory here would silently take the fallback every time.
-    sys.path.insert(0, os.path.join(sys.argv[1] if len(sys.argv) > 1 else ".",
-                                    ".claude", "hooks"))
+    sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 and sys.argv[1]
+                    else os.path.join(".claude", "hooks"))
     try:
         from hook_paths import merge_legacy_state, state_dir
         merge_legacy_state(sid)
@@ -94,7 +103,7 @@ try:
     print(len(pending), sid, ",".join(pending) or "-",
           1 if state.get("contested") else 0)
 except Exception:
-    print("0 - - 0")' "$ROOT" 2>/dev/null || echo "0 - - 0")
+    print("0 - - 0")' "$HOOK_DIR" 2>/dev/null || echo "0 - - 0")
 APPLY_PENDING=$(printf '%s' "$APPLY_INFO" | cut -d' ' -f1)
 APPLY_SID=$(printf '%s' "$APPLY_INFO" | cut -d' ' -f2)
 APPLY_KEYS=$(printf '%s' "$APPLY_INFO" | cut -d' ' -f3)
@@ -103,11 +112,12 @@ case "$APPLY_PENDING" in ''|*[!0-9]*) APPLY_PENDING=0;; esac
 case "$APPLY_CONTESTED" in 1) ;; *) APPLY_CONTESTED=0;; esac
 [ "$COUNT" -eq 0 ] && [ "$APPLY_PENDING" -eq 0 ] && [ "$APPLY_CONTESTED" -eq 0 ] && exit 0
 
-python3 - "$COUNT" "$PRD_COUNT" "$APPLY_PENDING" "$APPLY_SID" "$APPLY_KEYS" "$ROOT" "$APPLY_CONTESTED" 2>/dev/null <<'PY' || exit 0
+python3 - "$COUNT" "$PRD_COUNT" "$APPLY_PENDING" "$APPLY_SID" "$APPLY_KEYS" "$HOOK_DIR" "$APPLY_CONTESTED" 2>/dev/null <<'PY' || exit 0
 import json, os, shlex, sys
-count, prd, pending, sid, keys, root, contested_flag = (sys.argv[1:] + [""] * 7)[:7]
-# Absolute, so the command also runs from a git worktree, which has no .claude/hooks.
-dismiss = (shlex.quote(os.path.join(root, ".claude/hooks/dismiss_surfaced.py")) if root
+count, prd, pending, sid, keys, hook_dir, contested_flag = (sys.argv[1:] + [""] * 7)[:7]
+# Absolute, so the command also runs from a git worktree, which has no .claude/hooks,
+# and from a plugin install, whose scripts are not in the project at all.
+dismiss = (shlex.quote(os.path.join(hook_dir, "dismiss_surfaced.py")) if hook_dir
            else ".claude/hooks/dismiss_surfaced.py")
 extra = f" (including {prd} PRD edit(s))" if prd not in ("", "0") else ""
 parts = []
@@ -136,7 +146,7 @@ if contested_flag == "1":
     # the generic wording, never to a crash -- this gate must not trap a session.
     cmd, bad_keys, code, still = "", "", "?", []
     try:
-        sys.path.insert(0, os.path.join(root or ".", ".claude", "hooks"))
+        sys.path.insert(0, hook_dir or os.path.join(".claude", "hooks"))
         from hook_paths import state_dir
         with open(os.path.join(state_dir(), sid + ".json")) as fh:
             c = json.load(fh).get("contested") or {}

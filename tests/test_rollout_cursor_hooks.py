@@ -297,7 +297,10 @@ class TestRolloutCursorHooks(unittest.TestCase):
         """
         gate = (REPO / "templates/.claude/hooks/drift_stop_gate.sh").read_text(encoding="utf-8")
         bootstrap = (REPO / "scripts/bootstrap_project.sh").read_text(encoding="utf-8")
-        named = set(re.findall(r"\.claude/hooks/(\w+\.py)", gate))
+        # `$HOOK_DIR/x.py` is how the gate names a sibling now: the same script runs
+        # copied into <project>/.claude/hooks and from the shared-memory plugin, where
+        # the project has no .claude/hooks at all.
+        named = set(re.findall(r"(?:\.claude/hooks|\$HOOK_DIR)/(\w+\.py)", gate))
         self.assertIn("reconcile_drift_queue.py", named)
         for name in sorted(named):
             self.assertIn(name, self.mod.CLAUDE_HOOK_FILES)

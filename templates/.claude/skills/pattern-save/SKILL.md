@@ -1,3 +1,8 @@
+---
+name: pattern-save
+description: "Save a verified, reusable solution, or a feedback, user, project or reference memory, to the shared cross-project ArangoDB memory. Use after fixing a drift gap or finding a technique other projects would reuse, when the user corrects or confirms an approach, and when the session digest says mined capture candidates await triage."
+---
+
 # Pattern Save Skill
 
 ## Invocation

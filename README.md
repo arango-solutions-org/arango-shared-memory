@@ -120,6 +120,39 @@ silently — no digest, no queued drift marker, no Stop gate. Configured and wan
 Export `SHARED_MEMORY_HOOKS=0`. (To disable only the drift gate in one project, use its
 `.no-drift-gate` file instead.)
 
+## Claude Code plugin (instead of copied hooks)
+
+`templates/.claude` is also a Claude Code plugin, `shared-memory`, served by this
+repository's marketplace (`.claude-plugin/marketplace.json`). It ships the same hooks and
+skills from the same files the bootstrap and rollout copy, so the two cannot drift apart.
+The difference is delivery: Claude Code fetches it, so a project no longer holds copies
+that a rollout has to reach.
+
+```bash
+claude plugin marketplace add arango-solutions-org/arango-shared-memory
+claude plugin install shared-memory@arango-shared-memory        # user scope: every project
+claude plugin update  shared-memory@arango-shared-memory        # after a merge to master
+```
+
+- **Opt-in is unchanged.** The plugin's hooks pass the same two doors as the copies
+  (`SHARED_MEMORY_HOOKS=0`, and silence without a configured memory server).
+- **It steps aside for copies.** Claude Code runs a plugin hook *and* a settings hook side
+  by side, so a plugin hook exits at once in a project whose `.claude/settings.json` (or
+  `settings.local.json`, or its main checkout's, from a worktree) still registers the
+  copied one. Installing the plugin therefore changes nothing in a bootstrapped project
+  until that project is migrated.
+- **Migrating a project:** delete the hook entries whose command contains
+  `f=.claude/hooks/` from its `.claude/settings.json`, then the copied `.claude/hooks/`
+  scripts and the `prd-sync`, `pattern-save` and `pattern-search` folders under
+  `.claude/skills/`. Exclude the project from the rollout (`.no-shared-memory-rollout`) or
+  the next `--apply` puts them back.
+- **Skill names are namespaced:** `/shared-memory:prd-sync`, `/shared-memory:pattern-search`,
+  `/shared-memory:pattern-save`. While a project keeps its copied skill, a bare `/prd-sync`
+  still runs the copy.
+- **Cursor** has no plugin equivalent; it keeps the copied install.
+- `tests/test_plugin_packaging.py` holds the plugin to the copies: same events, matchers,
+  scripts and timeouts, and no script addressed as if it lived in the project.
+
 ## Admin — stand up a NEW backend
 Only when creating a fresh shared memory (a new cluster, or a private local one for solo/offline use).
 
@@ -159,6 +192,8 @@ recalls, zero-read projects, hit rate). Exit 0 = healthy.
 ## Repository layout
 ```
 setup.md                       Full design + onboarding (canonical)
+.claude-plugin/marketplace.json  Marketplace serving templates/.claude as the `shared-memory` plugin
+.claude-plugin/marketplace.json  Marketplace serving templates/.claude as the `shared-memory` plugin
 docs/PRD.md                    The PRD for this system (REQ-numbered; /prd-sync-auditable)
 docs/implementation-plan.md    Current change round: defects, gaps, migration
 docs/scorecard.md              System scorecard: grades, live metrics, ranked next actions

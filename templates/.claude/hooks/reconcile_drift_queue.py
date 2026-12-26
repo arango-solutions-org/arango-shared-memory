@@ -39,7 +39,7 @@ gate's `ls` does not count it and the clear step skips it. It is written — aft
 queue is cleared, in one command so the order cannot be got wrong — by /prd-sync
 Phase 6c:
 
-    python3 .claude/hooks/reconcile_drift_queue.py --mark-synced
+    python3 <hooks dir>/reconcile_drift_queue.py --mark-synced
 
 Compatibility and failure direction. A legacy stamp holding a commit SHA still works:
 `<sha>^{tree}` resolves to that commit's tree, which reproduces the old behaviour
@@ -70,9 +70,25 @@ from hook_paths import ensure_private_dir  # noqa: E402
 
 QUEUE_DIR = ".prd-drift-queue"
 #: The main checkout's bypass also covers its worktrees: .no-drift-gate is gitignored,
-#: so a worktree never has its own copy. These hooks live in <checkout>/.claude/hooks.
+#: so a worktree never has its own copy. A copied install lives in
+#: <checkout>/.claude/hooks, so two levels up is that checkout. Under a plugin install
+#: two levels up is the plugin cache, so the project is asked for separately in
+#: bypassed(); a path that never holds the file there costs nothing.
 INSTALLED_BYPASS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".no-drift-gate")
+
+
+def bypassed() -> bool:
+    """True when a .no-drift-gate file covers this session's project.
+
+    The cwd, the checkout a copied install lives in, and CLAUDE_PROJECT_DIR -- the last
+    is the only one that names the project when these scripts ship in a plugin.
+    """
+    candidates = [".no-drift-gate", INSTALLED_BYPASS]
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    if project:
+        candidates.append(os.path.join(project, ".no-drift-gate"))
+    return any(os.path.exists(path) for path in candidates)
 STAMP = os.path.join(QUEUE_DIR, ".last-sync")
 
 #: Staging a large untracked tree into a scratch index can take longer than the
@@ -258,7 +274,7 @@ def mark_synced() -> int:
 
 
 def main() -> int:
-    if os.path.exists(".no-drift-gate") or os.path.exists(INSTALLED_BYPASS):
+    if bypassed():
         return 0
 
     prd = prd_file_from_claude_md()

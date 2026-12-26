@@ -46,6 +46,18 @@ EXEMPT: set[str] = set()
 # existence check reports the entire fleet missing. (It did, on first run.)
 REF_RE = re.compile(r"\.claude/((?:hooks|skills)/[A-Za-z0-9_/-]+\.(?:py|sh))")
 
+# The same references written so they resolve wherever the files are installed -- copied
+# into a project or shipped in the shared-memory plugin, where the project holds none of
+# them. Relative to the REFERRING file's directory, so they are resolved against it.
+# Without these the scan above goes blind the moment a path stops naming `.claude/`,
+# which is exactly what making a path portable does.
+#   ${CLAUDE_SKILL_DIR}/x   in a SKILL.md -- Claude Code substitutes the skill's directory
+#   $HOOK_DIR/x             in a hook script -- the directory the script itself sits in
+PORTABLE_RES = (
+    re.compile(r"\$\{CLAUDE_SKILL_DIR\}/((?:\.\./)*[A-Za-z0-9_/-]+\.(?:py|sh))"),
+    re.compile(r"\$HOOK_DIR/([A-Za-z0-9_-]+\.(?:py|sh))"),
+)
+
 # A hook can also depend on a sibling by IMPORTING it — no path string anywhere, so the
 # reference scan above is blind to it. reconcile_drift_queue.py does exactly this
 # (`from drift_queue import classify, enqueue, ...`), and the failure mode is nastier:
@@ -92,7 +104,13 @@ def _referenced_artifacts():
             if not name.endswith((".py", ".sh", ".md", ".json")):
                 continue
             path = os.path.join(root, name)
-            for rel in REF_RE.findall(_read(path)):
+            text = _read(path)
+            here = os.path.relpath(root, TEMPLATES)
+            refs = list(REF_RE.findall(text))
+            for pattern in PORTABLE_RES:
+                refs.extend(os.path.normpath(os.path.join(here, rel))
+                            for rel in pattern.findall(text))
+            for rel in refs:
                 # A file referencing itself (a docstring example) is not a dependency.
                 if os.path.basename(rel) != name:
                     found.add(rel)

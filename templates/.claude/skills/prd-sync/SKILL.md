@@ -1,3 +1,8 @@
+---
+name: prd-sync
+description: "Audit this project's implementation against its PRD in both directions: requirements the code does not meet become drift alerts in shared ArangoDB memory, and PRD text the code has legitimately outgrown becomes a proposed PRD patch that only the user can accept. Use when the drift gate blocks the end of a session, when asked to sync with or audit against the PRD, and before ending a session that edited implementation files or the PRD."
+---
+
 # PRD Sync Skill
 
 ## Invocation
@@ -125,7 +130,7 @@ Before writing the report, verify every `file:line` citation with the checker sc
 that cannot be mechanically confirmed must not be persisted as IMPLEMENTED:
 
 ```bash
-python3 .claude/skills/prd-sync/check_evidence.py <<'EOF'
+python3 "${CLAUDE_SKILL_DIR}/check_evidence.py" <<'EOF'
 {"claims": [
   {"req_id": "REQ-001", "classification": "IMPLEMENTED",
    "evidence": [
@@ -161,10 +166,14 @@ symbols. Without them, a caller either splits the claim artificially or supplies
 matches only one item — which is how a citation ends up termless in practice while appearing
 to have a term.
 
-**In a git worktree** `.claude/` is not checked out (it is gitignored), so run the script
-from the main checkout, staying in the worktree so cited paths resolve there:
-`python3 "$(git worktree list --porcelain | sed -n '1s/^worktree //p')/.claude/skills/prd-sync/check_evidence.py"`.
-The same applies to the `.claude/hooks/` command in Phase 6c.
+`${CLAUDE_SKILL_DIR}` is filled in with this skill's absolute directory when the skill
+loads, so the command is the same whether the skill was copied into this project's
+`.claude/skills/` or installed with the shared-memory plugin, and it works from a git
+worktree, which has no `.claude/` of its own. Run it from the checkout being audited, so
+cited paths resolve there. (The variable is substituted into this text, not exported: if
+the command you are about to run still shows a literal `${CLAUDE_SKILL_DIR}`, the skill
+was loaded by something that does not substitute it -- use the path this skill was read
+from instead.) The same applies to the hooks command in Phase 6c.
 
 ### Phase 3 — Drift report
 
@@ -340,7 +349,7 @@ If MCP is unavailable: emit `[PRD-SYNC] ArangoDB unavailable — drift report is
 ### Phase 5 — Drift queue: do NOT clear yet (moved to Phase 6c)
 
 Accepting a patch in Phase 6a **edits the PRD**, and the PostToolUse hook
-(`.claude/hooks/drift_queue.py`) enqueues a `prd_*` marker for every such edit. Clearing
+(`drift_queue.py`, shipped beside the other shared-memory hooks) enqueues a `prd_*` marker for every such edit. Clearing
 here therefore re-arms the Stop gate the moment the sync finishes, demanding a fresh
 `/prd-sync` that has nothing new to audit — structurally guaranteed whenever a sync accepts
 at least one patch. Moved to Phase 6c on 2026-08-12 after exactly this loop was observed in
@@ -369,14 +378,16 @@ Do not implement without user confirmation.
 every accepted patch has been written to disk:
 
 ```bash
-python3 .claude/hooks/reconcile_drift_queue.py --mark-synced
+python3 "${CLAUDE_SKILL_DIR}/../../hooks/reconcile_drift_queue.py" --mark-synced
 ```
 
 One command clears the queue markers and then stamps the audit point, so the order cannot
 be got wrong. It prints what it cleared and what it stamped; a non-zero exit means it
-failed, and the gate will keep firing. Do not fall back to `rm` — see below. In a git
-worktree, run it from the worktree with the main checkout's path, as in Phase 2.5:
-the queue and the stamp belong to the worktree, the script to the main checkout.
+failed, and the gate will keep firing. Do not fall back to `rm` — see below. The hooks
+directory sits beside this skill's directory in both installs (`.claude/skills` and
+`.claude/hooks`; the plugin's `skills/` and `hooks/`), hence the `../..`. Run it from
+the checkout being audited, as in Phase 2.5: the queue and the stamp belong to that
+checkout, the script to wherever the skill was installed.
 
 The stamp records **the working tree this audit read** — a git *tree* of every tracked,
 modified and untracked file (`.gitignore` honoured), built in a scratch index so the real

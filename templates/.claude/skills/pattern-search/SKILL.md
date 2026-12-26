@@ -1,3 +1,8 @@
+---
+name: pattern-search
+description: "Search the shared, cross-project ArangoDB memory for solutions, guidance and gotchas that other projects have already verified. Use before solving any non-trivial problem from scratch; filter memory_type=feedback for guidance on how to work, pattern for solutions."
+---
+
 # Pattern Search Skill
 
 ## Invocation

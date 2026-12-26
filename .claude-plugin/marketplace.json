@@ -1,0 +1,16 @@
+{
+  "name": "arango-shared-memory",
+  "owner": {
+    "name": "arango-solutions-org"
+  },
+  "metadata": {
+    "description": "The shared-memory plugin, served from the repository that develops it."
+  },
+  "plugins": [
+    {
+      "name": "shared-memory",
+      "source": "./templates/.claude",
+      "description": "Cross-project shared memory in ArangoDB plus PRD-drift enforcement for Claude Code."
+    }
+  ]
+}
