@@ -30,11 +30,10 @@ import os
 import re
 import sys
 
-try:
-    from arango import ArangoClient
-except ModuleNotFoundError:
-    sys.stderr.write("error: python-arango missing; run via the server's Poetry env.\n")
-    sys.exit(2)
+# The quote scrubber lives with the hooks. This script does not vendor a second copy.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "templates", ".claude", "hooks"))
+from secret_scrub import memory_quote  # noqa: E402
 
 SERVER_ID = "arangodb-memory-mcp"
 GRAPH, SUP = "memory_graph", "pattern_supersedes"
@@ -71,7 +70,33 @@ def ekey(a, b):
     return re.sub(r"[^A-Za-z0-9_-]", "-", f"{a}__{b}")[:250]
 
 
+def _quote_text(doc):
+    if not isinstance(doc, dict):
+        return {}
+    return {
+        name: doc.get(name)
+        for name in ("solution_summary", "problem_description", "why", "how_to_apply")
+        if isinstance(doc.get(name), str)
+    }
+
+
+def supersede_edge(new_k, old_k, sim, newer_doc):
+    """The pattern_supersedes document: newer → older, with a scrubbed quote."""
+    return {
+        "_key": ekey(new_k, old_k),
+        "_from": f"shared_patterns/{new_k}",
+        "_to": f"shared_patterns/{old_k}",
+        "sim": round(float(sim), 4),
+        **memory_quote(_quote_text(newer_doc), new_k),
+    }
+
+
 def main() -> int:
+    try:
+        from arango import ArangoClient
+    except ModuleNotFoundError:
+        sys.stderr.write("error: python-arango missing; run via the server's Poetry env.\n")
+        return 2
     db = ArangoClient(hosts=[h.strip() for h in resolve("ARANGO_HOSTS", "http://localhost:8539").split(",")]).db(
         resolve("ARANGO_DEFAULT_DB_NAME", "memory"),
         username=resolve("ARANGO_ROOT_USERNAME", "root"),
@@ -112,10 +137,9 @@ def main() -> int:
             print(f"    supersede: {new_k} -> {old_k} (sim {nb['s']:.3f})")
             if DRY_RUN:
                 continue
-            db.collection(SUP).insert({"_key": ekey(new_k, old_k),
-                                       "_from": f"shared_patterns/{new_k}",
-                                       "_to": f"shared_patterns/{old_k}",
-                                       "sim": round(nb["s"], 4)}, overwrite=True)
+            newer = db.collection("shared_patterns").get(new_k) or {}
+            db.collection(SUP).insert(
+                supersede_edge(new_k, old_k, nb["s"], newer), overwrite=True)
             old = db.collection("shared_patterns").get(old_k)
             db.collection("shared_patterns").update({
                 "_key": old_k, "superseded": True, "superseded_by": new_k,

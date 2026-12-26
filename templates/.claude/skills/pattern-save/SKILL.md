@@ -32,6 +32,14 @@ triage them — this is where LLM judgment enters; the hook deliberately has non
 3. Quality bar is unchanged: only verified, reusable lessons get saved. An empty triage
    (all discarded) is a perfectly good outcome.
 
+`.pattern-capture-git/*.json` is a separate queue. It holds commit subjects and
+bodies mined since the last stamped SHA, and the paths those commits touched.
+It does not hold diffs. The session digest does not mention this directory, so
+triage it when you are already in `/pattern-save` and leave it when you are not.
+Save a verified reusable lesson or discard the commit. `saved_by` is the person
+triaging, not the commit author. Delete each file once its candidates are
+dispatched. An empty triage is a good outcome.
+
 ### Phase 0 — Gather context
 
 First decide the **memory type** (infer from context; ask only if genuinely ambiguous):
@@ -68,14 +76,29 @@ returns the candidates instead (`consolidation_required: true`). When that happe
 - **Update** the existing memory (new details, same lesson): merge fields with `upsert-document`
   — and if you changed `problem_description` or `solution_summary`, ALSO set
   `"embedding_pending": true` in the same update so maintenance re-embeds it. Never leave an
-  edited memory with a stale vector.
+  edited memory with a stale vector. A text update appends one scrubbed line to
+  `revision_notes` on the kept document.
 - **Replace** it (the old memory is now wrong/obsolete): re-call `save-pattern` with
   `supersedes_key: "<candidate _key>"` — the old one is invalidated bi-temporally
-  (valid_to closed, demoted from ranking) and linked via `pattern_supersedes`. History is kept:
-  `pattern-search(as_of=...)` can still see what was believed before.
+  (valid_to closed, demoted from ranking) and linked via `pattern_supersedes`. The edge
+  stores a short scrubbed quote from the new memory and `supporting_key`, the new `_key`.
+  History is kept: `pattern-search(as_of=...)` can still see what was believed before.
+  `consolidation_required` saved nothing, so there is no quote until you update or replace.
 - **Force** (genuinely different despite the similarity): re-call with `force: true`.
 
 Tell the user which you chose and why — that judgment is the whole point of the gate.
+
+### Phase 1b — Refuse secrets before any tool call
+
+Scan `problem_description`, `solution_summary`, `why`, `how_to_apply`, `tags`,
+and `source_file`. If a field contains a private key, a GitHub / Slack / AWS /
+`sk-` / Bearer token, a URL with a password, or an assigned secret
+(`password=`, `api_key=`, and the same shapes), stop. Rewrite the example with
+a placeholder and tell the user which field matched. Do not call `save-pattern`,
+`upsert-document`, or `embed-document`. `save-pattern` refuses those same shapes
+before it embeds the text. On the fallback below, `upsert-document` refuses a
+`shared_patterns` write and `embed-document` refuses before the embedding
+request. A placeholder such as `<token>` or `changeme` is fine.
 
 ### Phase 2 — Write pattern (embed-THEN-insert, single tool)
 

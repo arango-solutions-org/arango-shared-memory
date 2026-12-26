@@ -129,6 +129,10 @@ SCHEMAS = {
                 "valid_to": {"type": ["string", "null"]},
                 "invalidated_by": {"type": ["string", "null"]},
                 "invalidation_reason": {"type": ["string", "null"]},
+                # One line per in-place text update of a kept memory. Moderate
+                # validation allows the field before this name is declared;
+                # declaring it is what lets verify.py see it.
+                "revision_notes": {"type": ["array", "null"]},
             },
         },
         "level": "moderate",
@@ -212,6 +216,22 @@ SCHEMAS = {
         "level": "moderate",
         "message": "sync_observations: needs project_id, a valid observation_type, "
                    "and a valid state",
+    },
+    # Edge collection. Extra fields stay allowed. quote and supporting_key are
+    # named so a new supersede edge can carry why the newer memory won, and so
+    # verify.py can see the names on the live schema.
+    "pattern_supersedes": {
+        "rule": {
+            "type": "object",
+            "properties": {
+                "quote": {"type": ["string", "null"]},
+                "supporting_key": {"type": ["string", "null"]},
+                "sim": {"type": ["number", "null"]},
+                "explicit": {"type": ["boolean", "null"]},
+            },
+        },
+        "level": "moderate",
+        "message": "pattern_supersedes: quote and supporting_key are strings",
     },
 }
 

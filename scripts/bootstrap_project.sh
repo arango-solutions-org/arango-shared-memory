@@ -128,6 +128,11 @@ place ".claude/hooks/drift_stop_gate.sh" 0
 # `|| true`, so a project that got the gate without it would silently miss shell edits.
 place ".claude/hooks/reconcile_drift_queue.py" 0
 place ".claude/hooks/capture_candidates.py" 0
+# The Stop miner imports this. Without it, commit subjects are never queued.
+place ".claude/hooks/capture_git.py" 0
+# The miner imports this. A project that got the miner without it would fail
+# open and queue nothing, including the candidates that are safe to review.
+place ".claude/hooks/secret_scrub.py" 0
 place ".claude/hooks/pattern_apply_tracker.py" 0
 # Ships alongside the stop gate on purpose: the gate's block message names this
 # script, so a project that got the gate without it would be told to run something
@@ -153,7 +158,7 @@ place ".cursor/hooks/shared_memory_stop_gate.py" 0
 # The two *.pre-update.* globs cover --force backups of files living OUTSIDE the
 # already-ignored .claude/ tree (project-root CLAUDE.md, committed .cursor rules).
 GI="$TARGET/.gitignore"
-for entry in ".prd-drift-queue/" ".pattern-capture-queue/" ".claude/" "CLAUDE.md" ".no-drift-gate" \
+for entry in ".prd-drift-queue/" ".pattern-capture-queue/" ".pattern-capture-git/" ".claude/" "CLAUDE.md" ".no-drift-gate" \
              ".cursor/.shared-memory-sessions/" "CLAUDE.md.pre-update.*" \
              ".cursor/rules/workflow.mdc.pre-update.*" ".cursor/rules/*.mdc.pre-update.*" ".cursor/hooks.json.pre-update.*" \
              ".cursor/hooks/*.pre-update.*"; do

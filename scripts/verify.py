@@ -50,6 +50,12 @@ COLLECTIONS = ["shared_patterns", "project_registry", "drift_alerts", "search_lo
 MIGRATED_COLLECTIONS = ["prd_patches", "sync_observations", "schema_migrations"]
 PHASE1_VIEW = "patterns_search"
 GRAPH = "memory_graph"
+# Declared on the moderate schema so a live database that has not been migrated
+# fails here instead of quietly accepting unnamed edge attributes.
+NAMED_SCHEMA_FIELDS = {
+    "shared_patterns": ("revision_notes",),
+    "pattern_supersedes": ("quote", "supporting_key"),
+}
 EDGE_COLLECTIONS = ["pattern_relates_to", "pattern_supersedes", "pattern_from_project",
                     "alert_from_project", "pattern_addresses_requirement",
                     "requirement_depends_on", "patch_from_project",
@@ -311,6 +317,17 @@ def main() -> int:
         (c.ok if has_schema else c.fail)(
             "schema validation on shared_patterns "
             + ("present" if has_schema else "missing — run scripts/migrate.py"))
+    for coll_name, field_names in NAMED_SCHEMA_FIELDS.items():
+        if not db.has_collection(coll_name):
+            c.fail(f"collection {coll_name!r} missing — run scripts/migrate.py")
+            continue
+        props = (((db.collection(coll_name).properties() or {}).get("schema") or {})
+                 .get("rule") or {}).get("properties") or {}
+        missing = [name for name in field_names if name not in props]
+        (c.ok if not missing else c.fail)(
+            f"schema on {coll_name} names {', '.join(field_names)}"
+            if not missing else
+            f"schema on {coll_name} missing {', '.join(missing)} — run scripts/migrate.py")
 
     # --- read/write round-trip (non-polluting: insert then delete) ---
     if db.has_collection("shared_patterns"):

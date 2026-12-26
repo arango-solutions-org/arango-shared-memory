@@ -246,5 +246,94 @@ class TestGitIsAFallbackNotAPrecondition(unittest.TestCase):
                 self.assertTrue(cmd.rstrip().endswith("exit 0"),
                                 "a hook must still fail open")
 
+class TestTheMinerRedactsSecrets(unittest.TestCase):
+    """A token in a correction or a command label must not reach the queue."""
+
+    def setUp(self):
+        self.m = _miner()
+
+    def _mine(self, records):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.jsonl")
+            with open(path, "w", encoding="utf-8") as fh:
+                for r in records:
+                    fh.write(json.dumps(r) + "\n")
+            return self.m.mine(path)
+
+    def test_a_token_in_a_correction_is_redacted(self):
+        token = "sk-" + ("a" * 24)
+        cands, _ = self._mine([{
+            "type": "user", "promptSource": "sdk",
+            "message": {"content": f"no, that's wrong — do not save the key {token}"},
+        }])
+        blob = json.dumps(cands)
+        self.assertNotIn(token, blob)
+        self.assertIn("[REDACTED:api_key]", blob)
+        self.assertIn("user-correction", [c["kind"] for c in cands])
+
+    def test_a_command_label_is_redacted_and_the_lesson_stays(self):
+        token = "ghp_" + ("b" * 20)
+        command = f"curl -H 'Authorization: Bearer {token}' https://example.test"
+        # Bearer rule wants 20+ of the token charset. ghp_ is also a github token.
+        fail = {
+            "type": "user",
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "1", "is_error": True,
+                # curl's own diagnostic: the miner pairs a failure only with a line
+                # that names the program, so a bare "error: unauthorized" queues nothing.
+                "content": "curl: (22) The requested URL returned error: 401",
+            }]},
+        }
+        ok = {
+            "type": "user",
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "2", "is_error": False,
+                "content": "ok",
+            }]},
+        }
+        calls = [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "1", "name": "Bash",
+                 "input": {"command": command}}]}},
+            fail,
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "2", "name": "Bash",
+                 "input": {"command": "curl https://example.test"}}]}},
+            ok,
+        ]
+        cands, _ = self._mine(calls)
+        blob = json.dumps(cands)
+        self.assertNotIn(token, blob)
+        self.assertIn("resolved-failure", [c["kind"] for c in cands])
+        self.assertIn("[REDACTED:", blob)
+
+    def test_a_program_name_that_is_a_token_is_redacted(self):
+        # The tool name goes into the summary, which is not passed through _clean,
+        # so it must be scrubbed where it is taken from the command.
+        token = "ghp_" + ("d" * 20)
+        calls = []
+        for n, (flag, ok, out) in enumerate([
+                ("--old", False, f"{token}: --old: invalid option"),
+                ("--new", True, "done")], start=1):
+            calls += [
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": str(n), "name": "Bash",
+                     "input": {"command": f"{token} sync {flag}"}}]}},
+                {"type": "user", "message": {"content": [{
+                    "type": "tool_result", "tool_use_id": str(n),
+                    "is_error": not ok, "content": out}]}},
+            ]
+        cands, _ = self._mine(calls)
+        self.assertIn("resolved-failure", [c["kind"] for c in cands])
+        self.assertNotIn(token, json.dumps(cands))
+
+    def test_a_scrub_failure_does_not_keep_the_raw_text(self):
+        secret = "sk-" + ("c" * 24)
+        self.m.scrub = lambda _text: (_ for _ in ()).throw(RuntimeError("bad pattern"))
+        cleaned = self.m._clean(f"no, that's wrong — {secret}")
+        self.assertNotIn(secret, cleaned)
+        self.assertEqual(cleaned, "[REDACTED:scrub-error]")
+
+
 if __name__ == "__main__":
     unittest.main()
