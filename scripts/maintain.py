@@ -207,12 +207,14 @@ def main() -> int:
     # deploys nothing (the projects hold file copies), so master and the 30
     # checkouts drift apart silently -- three times in twelve days before anyone
     # noticed. This is the scheduled job, so this is where noticing belongs.
-    # Reports; never writes. Exit 1 means behind, 2 means a project is unreadable.
+    # Reports; never writes. Exit 1 means behind, 2 means a project is unreadable, and 3
+    # means this checkout is the one that is behind, so the projects were not judged.
     rollout_rc = run("rollout_cursor_hooks.py", "--check")
     if rollout_rc != 0:
         failed.append("rollout_cursor_hooks.py --check "
-                      + ("(projects are behind the templates)" if rollout_rc == 1
-                         else "(a project could not be read)"))
+                      + {1: "(projects are behind the templates)",
+                         3: "(this checkout is behind origin: pull it)"}.get(
+                             rollout_rc, "(a project could not be read)"))
 
     if not SKIP_VERIFY:
         if run("verify.py") != 0:

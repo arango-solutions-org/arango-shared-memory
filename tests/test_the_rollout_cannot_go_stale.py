@@ -62,15 +62,31 @@ def _bootstrapped(root, name):
     return proj
 
 
+def _exported(base):
+    """This repo's rollout and templates as plain files under *base*; returns the copy.
+
+    Run in place the script asks origin whether the checkout is old, so its tests would
+    need a network and would fail on any branch that is behind."""
+    copy = os.path.join(base, "shared-memory")
+    os.makedirs(os.path.join(copy, "scripts"))
+    shutil.copy2(ROLLOUT, os.path.join(copy, "scripts"))
+    shutil.copytree(os.path.join(REPO, "templates"), os.path.join(copy, "templates"),
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    return copy
+
+
 class TestTheCheckModeAnswersInAnExitCode(unittest.TestCase):
     def _run(self, root, *args):
-        return subprocess.run(["python3", ROLLOUT, "--root", root, *args],
+        return subprocess.run(["python3", self.script, "--root", root, *args],
                               capture_output=True, text=True, timeout=120)
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.root = self._tmp.name
+        self.root = os.path.join(self._tmp.name, "code")
+        os.makedirs(self.root)
+        self.script = os.path.join(_exported(self._tmp.name), "scripts",
+                                   "rollout_cursor_hooks.py")
         self.proj = _bootstrapped(self.root, "proj")
 
     def test_a_current_estate_exits_zero(self):
@@ -133,6 +149,170 @@ class TestTheCheckModeAnswersInAnExitCode(unittest.TestCase):
             fh.write("\n# older\n")
         stale, errored, total = mod.stale_projects(Path(self.root))
         self.assertEqual((len(stale), len(errored), total), (1, 0, 1))
+
+
+class TestAnOldCheckoutIsNotTrusted(unittest.TestCase):
+    """2026-12-27: a checkout three commits old called 30 current projects behind, and
+    the --apply it printed would have put the old hooks back on all of them.
+
+    Real git throughout: a bare remote, a clone that is up to date, and one that is not.
+    """
+
+    TRACKER = os.path.join("templates", ".claude", "hooks", "pattern_apply_tracker.py")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = os.path.realpath(tmp.name)
+        self.root = os.path.join(self.base, "code")
+        os.makedirs(self.root)
+        self.fresh = _exported(self.base)
+        self.remote = os.path.join(self.base, "remote.git")
+        _git(self.base, "init", "-q", "--bare", "-b", "master", self.remote)
+        _git(self.fresh, "init", "-q", "-b", "master")
+        _git(self.fresh, "remote", "add", "origin", self.remote)
+        self._commit(self.fresh, "base")
+        self.old = os.path.join(self.base, "old")
+        _git(self.base, "clone", "-q", self.remote, self.old)
+        self.proj = _bootstrapped(self.root, "proj")
+
+    def _commit(self, repo, message, push=True):
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", message)
+        if push:
+            _git(repo, "push", "-q", "origin", "HEAD:master")
+
+    def _append(self, repo, path, text):
+        with open(os.path.join(repo, path), "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def _run(self, repo, *args, **env):
+        return subprocess.run(
+            ["python3", os.path.join(repo, "scripts", "rollout_cursor_hooks.py"),
+             "--root", self.root, *args],
+            capture_output=True, text=True, timeout=120, env=dict(os.environ, **env))
+
+    def _deployed(self):
+        with open(os.path.join(self.proj, ".claude", "hooks",
+                               "pattern_apply_tracker.py"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def _ship_a_newer_hook(self):
+        """Master moves on and the project gets it; self.old has not even fetched."""
+        self._append(self.fresh, self.TRACKER, "\n# NEWER\n")
+        self._commit(self.fresh, "newer hook")
+        r = self._run(self.fresh, "--apply")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("# NEWER", self._deployed(), "control: a current checkout deploys")
+
+    def test_apply_refuses_to_put_the_old_version_back(self):
+        self._ship_a_newer_hook()
+        r = self._run(self.old, "--apply")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("nothing was written", r.stderr)
+        self.assertIn("pull --ff-only", r.stderr)
+        self.assertIn("# NEWER", self._deployed(), "an old checkout downgraded a project")
+
+    def test_naming_one_project_is_refused_too(self):
+        self._ship_a_newer_hook()
+        r = self._run(self.old, "--project", self.proj, "--apply")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("# NEWER", self._deployed())
+
+    def test_check_blames_the_checkout_not_the_projects(self):
+        self._ship_a_newer_hook()
+        r = self._run(self.old, "--check")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("1 newer commit(s)", r.stderr)
+        self.assertNotIn("--apply", r.stdout + r.stderr, "it still suggests the downgrade")
+        self.assertNotIn("behind=", r.stdout)
+
+    def test_a_dry_run_warns_and_still_reports(self):
+        self._ship_a_newer_hook()
+        r = self._run(self.old)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("out of date", r.stderr)
+        self.assertIn("would-update=1", r.stdout)
+
+    def test_pulling_is_the_fix_it_says_it_is(self):
+        self._ship_a_newer_hook()
+        _git(self.old, "pull", "-q", "--ff-only")
+        r = self._run(self.old, "--check")
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+
+    def test_an_older_version_can_be_put_back_on_purpose(self):
+        self._ship_a_newer_hook()
+        r = self._run(self.old, "--apply", "--allow-older")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("# NEWER", self._deployed())
+        self.assertEqual(self._run(self.old, "--check", "--allow-older").returncode, 2)
+
+    def test_missing_commits_that_ship_nothing_do_not_matter(self):
+        self._append(self.fresh, "notes.md", "hello\n")
+        self._commit(self.fresh, "docs only")
+        r = self._run(self.old, "--check")
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+
+    def test_a_squash_merged_branch_is_not_behind(self):
+        """It lacks the squash commit but holds the same files."""
+        self._ship_a_newer_hook()
+        _git(self.old, "checkout", "-q", "-b", "feature")
+        self._append(self.old, self.TRACKER, "\n# NEWER\n")
+        self._commit(self.old, "same change, other commit", push=False)
+        r = self._run(self.old, "--check")
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+
+    def test_unpushed_work_on_top_of_master_is_not_behind(self):
+        self._append(self.old, self.TRACKER, "\n# LOCAL\n")
+        self._commit(self.old, "local", push=False)
+        r = self._run(self.old, "--apply")
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+        self.assertIn("# LOCAL", self._deployed())
+
+    def test_unpushed_template_work_is_not_behind_a_docs_only_master(self):
+        """Its files differ from master's, but none of the missing commits is why."""
+        self._append(self.fresh, "notes.md", "hello\n")
+        self._commit(self.fresh, "docs only")
+        self._append(self.old, self.TRACKER, "\n# LOCAL\n")
+        self._commit(self.old, "local", push=False)
+        r = self._run(self.old, "--apply")
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+
+    def test_offline_it_says_so_and_carries_on(self):
+        os.rename(self.remote, self.remote + ".gone")
+        r = self._run(self.old, "--apply")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("origin could not be reached", r.stderr)
+
+    def test_offline_it_still_uses_what_it_last_fetched(self):
+        self._ship_a_newer_hook()
+        _git(self.old, "fetch", "-q")
+        os.rename(self.remote, self.remote + ".gone")
+        self.assertEqual(self._run(self.old, "--apply").returncode, 3)
+        self.assertIn("# NEWER", self._deployed())
+
+    def test_a_shallow_clone_is_unknown_not_behind(self):
+        """CI checks out one commit; from there every history question looks wrong."""
+        self._ship_a_newer_hook()
+        shallow = os.path.join(self.base, "shallow")
+        _git(self.base, "clone", "-q", "--depth", "1", "file://" + self.remote, shallow)
+        r = self._run(shallow, "--check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("shallow clone", r.stderr)
+
+    def test_a_copy_inside_another_repository_is_not_judged_by_it(self):
+        self._ship_a_newer_hook()
+        inner = _exported(os.path.join(self.old, "vendor"))
+        r = self._run(inner, "--apply")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("not a git checkout", r.stderr)
+
+    def test_a_hooks_git_dir_does_not_redirect_the_question(self):
+        """Git exports GIT_DIR to hooks, and it beats -C."""
+        self._ship_a_newer_hook()
+        r = self._run(self.old, "--apply", GIT_DIR=os.path.join(self.fresh, ".git"),
+                      GIT_WORK_TREE=self.fresh)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
 
 
 class TestMergingDeploys(unittest.TestCase):
@@ -305,6 +485,8 @@ class TestTheTwoScheduledSurfacesStayWired(unittest.TestCase):
                       "the deployment report can raise and take verify.py down")
         self.assertNotIn("c.fail", body,
                          "a stale checkout is not a failed health check")
+        self.assertLess(body.index("source_state()"), body.index("stale_projects("),
+                        "verify.py compares projects with templates that may be old")
 
     def test_the_weekly_job_asks_and_records_the_answer(self):
         src = self._read("maintain.py")
