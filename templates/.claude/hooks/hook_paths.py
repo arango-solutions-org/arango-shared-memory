@@ -66,6 +66,33 @@ def project_root():
     return main_checkout() or os.getcwd()
 
 
+def working_tree_root():
+    """Root of the working tree the cwd is in, or the project root outside git.
+
+    Drift state describes the CONTENT of one working tree, so it is anchored here
+    rather than to project_root(): the stamp records a tree snapshot, and a stamp
+    stored beside a tree it does not describe makes every file read as changed.
+    That is the one way this differs from the apply-gate state (#11), which belongs
+    to the session and so follows project_root() across worktrees.
+
+    `git rev-parse --show-toplevel` names the CURRENT working tree -- the main
+    checkout or a linked worktree alike -- and is independent of how far down the
+    cwd has wandered inside it. That independence is the whole point: addressing
+    the queue relative to the cwd put markers in `<subdir>/.prd-drift-queue/` where
+    the Stop gate, reading the project root, never counted them.
+    """
+    try:
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=5, check=False,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return project_root()
+    if out.returncode != 0:
+        return project_root()
+    top = out.stdout.strip()
+    return top or project_root()
+
+
 def state_dir(kind=".claude"):
     """``<project root>/<kind>/.shared-memory-sessions``.
 

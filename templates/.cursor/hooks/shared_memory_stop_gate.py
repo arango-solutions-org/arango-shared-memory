@@ -74,6 +74,25 @@ def _main_checkout():
     return None
 
 
+def _working_tree_root() -> str:
+    """Root of the working tree the cwd is in, else the cwd.
+
+    Mirrors .claude/hooks/hook_paths.working_tree_root(), duplicated for the same
+    reason as _main_checkout above. The drift queue is anchored here rather than to
+    the cwd: a bare ".prd-drift-queue" put markers under whatever subdirectory the
+    shell happened to be in, where no gate ever counted them.
+    """
+    try:
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, timeout=5, check=False,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return os.getcwd()
+    if out.returncode != 0:
+        return os.getcwd()
+    return out.stdout.strip() or os.getcwd()
+
+
 # Same resolution as the Claude hooks (see .claude/hooks/hook_paths.py):
 # a session that moves into a git worktree must not split its state.
 def _state_dir():
@@ -111,12 +130,15 @@ def _pending_keys(payload: dict[str, Any]) -> list[str]:
 
 
 def _drift_counts() -> tuple[int, int]:
-    if os.path.exists(".no-drift-gate"):
+    root = _working_tree_root()
+    if os.path.exists(".no-drift-gate") or os.path.exists(
+            os.path.join(root, ".no-drift-gate")):
         return 0, 0
     try:
         # Markers never start with a dot; the .last-sync stamp and the directory's
         # .gitignore do, and counting them reported changes after every /prd-sync.
-        names = [n for n in os.listdir(".prd-drift-queue") if not n.startswith(".")]
+        names = [n for n in os.listdir(os.path.join(root, ".prd-drift-queue"))
+                 if not n.startswith(".")]
     except OSError:
         return 0, 0
     return len(names), sum(name.startswith("prd_") for name in names)

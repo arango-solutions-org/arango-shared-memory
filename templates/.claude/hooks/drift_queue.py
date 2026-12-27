@@ -14,6 +14,7 @@ error exits 0 silently.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -22,7 +23,8 @@ import time
 
 # The sibling lives beside this file; add its directory for importers that load it by path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from hook_paths import agent_doc_paths, ensure_private_dir  # noqa: E402
+from hook_paths import (agent_doc_paths, ensure_private_dir,  # noqa: E402
+                        working_tree_root)
 
 SOURCE_EXT = re.compile(
     r"\.(ts|js|tsx|jsx|py|go|rs|java|cs|cpp|c|rb|php|swift|kt)$", re.IGNORECASE)
@@ -35,7 +37,26 @@ SOURCE_EXT = re.compile(
 #: is untracked, so ``git status --untracked-files=all`` lists every marker, and a
 #: marker named ``<epoch>_foo.py`` matches SOURCE_EXT and queues a marker named
 #: ``<epoch>_<epoch>_foo.py``, which queues another — the queue grows on every Stop.
-EXCLUDED_TOP_LEVEL = frozenset({".claude", ".cursor", ".prd-drift-queue", ".git"})
+QUEUE_NAME = ".prd-drift-queue"
+
+EXCLUDED_TOP_LEVEL = frozenset({".claude", ".cursor", QUEUE_NAME, ".git"})
+
+
+@functools.lru_cache(maxsize=1)
+def queue_dir():
+    """``<working tree root>/.prd-drift-queue`` -- one queue per working tree.
+
+    Resolved through hook_paths rather than written as a bare relative path. A
+    relative path resolves against the cwd, so a tool call made while the shell sat
+    in a subdirectory wrote its marker to ``<subdir>/.prd-drift-queue/`` and the Stop
+    gate, which reads the project root, never counted it. Seen in
+    agentic-graph-analytics: three markers accumulated under ``frontend/`` across five
+    months, invisible to every gate run and to every ``--mark-synced``.
+
+    Cached: classify() and enqueue() are called once per changed path by the Stop-time
+    reconciler, and each call would otherwise spawn a git process.
+    """
+    return os.path.join(working_tree_root(), QUEUE_NAME)
 
 
 def prd_file_from_claude_md(path=None):
@@ -70,7 +91,7 @@ def classify(file_path, prd=None):
     # skip .claude/ internals (hooks/config/skills), which aren't PRD-tracked code.
     # realpath (not abspath) on both sides so a project under a symlinked path
     # (e.g. macOS /tmp -> /private/tmp) still compares correctly.
-    repo_root = os.path.realpath(os.getcwd())
+    repo_root = os.path.realpath(working_tree_root())
     abs_path = os.path.realpath(file_path)
     try:
         inside = os.path.commonpath([repo_root, abs_path]) == repo_root
@@ -98,11 +119,12 @@ def enqueue(file_path, kind):
     from queuing twenty markers — the gate's message counts changes, and a count
     inflated by repetition misreports how much there is to audit.
     """
-    ensure_private_dir(".prd-drift-queue")
+    queue = queue_dir()
+    ensure_private_dir(queue)
     base = os.path.basename(file_path)
     prefix = "prd_" if kind == "prd" else ""
     try:
-        for existing in os.listdir(".prd-drift-queue"):
+        for existing in os.listdir(queue):
             if existing.startswith(prefix) and existing.endswith("_" + base):
                 # A prd_ marker also ends with _<base>, so a bare source marker must
                 # not match one; the startswith check above keeps the two namespaces
@@ -111,7 +133,7 @@ def enqueue(file_path, kind):
                     return None
     except OSError:
         pass
-    marker = os.path.join(".prd-drift-queue", f"{prefix}{int(time.time())}_{base}")
+    marker = os.path.join(queue, f"{prefix}{int(time.time())}_{base}")
     open(marker, "w").close()
     return marker
 
