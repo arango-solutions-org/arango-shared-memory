@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,19 @@ def _load():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _exported_script(testcase):
+    """The rollout in a plain copy of this repo. Run in place it asks origin whether the
+    checkout is old, so these tests would need a network and fail on an older branch."""
+    temp = tempfile.TemporaryDirectory()
+    testcase.addCleanup(temp.cleanup)
+    copy = Path(temp.name).resolve() / "export"
+    (copy / "scripts").mkdir(parents=True)
+    shutil.copy2(SCRIPT, copy / "scripts")
+    shutil.copytree(REPO / "templates", copy / "templates",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    return copy / "scripts" / SCRIPT.name
 
 
 class TestRolloutCursorHooks(unittest.TestCase):
@@ -322,6 +336,7 @@ class TestAVersionedProjectIsReportedAndUpdatedByPullRequest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.script = _exported_script(self)
         self.versioned = self._project(self.root / self.mod.VERSIONED_PROJECTS[0])
         self.ordinary = self._project(self.root / "ordinary")
 
@@ -336,7 +351,7 @@ class TestAVersionedProjectIsReportedAndUpdatedByPullRequest(unittest.TestCase):
 
     def _run(self, *args):
         # A home with no ~/code, the default --root: not everyone keeps their repos there.
-        return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
+        return subprocess.run([sys.executable, str(self.script), *map(str, args)],
                               capture_output=True, text=True,
                               env={**os.environ, "HOME": str(self.root)})
 

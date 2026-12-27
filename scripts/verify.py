@@ -233,6 +233,11 @@ def report_deployed_hooks(root=None) -> None:
             print(f"      {YELLOW}(scan root {scan} not found — set "
                   f"SHARED_MEMORY_SCAN_ROOT to check deployment){RESET}")
             return
+        state, why = rollout.source_state()
+        if state == "behind":
+            print(f"      {YELLOW}not compared: this checkout is out of date ({why}). "
+                  f"Pull it first.{RESET}")
+            return
         stale, errored, total = rollout.stale_projects(scan)
     except Exception as exc:  # noqa: BLE001 - a reporting line must never fail verify
         print(f"      {YELLOW}(could not check deployment: "

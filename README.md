@@ -98,7 +98,8 @@ cd ~/code/arango-solutions-mcp-server && poetry run python ~/code/arango-shared-
 python3 ~/code/arango-shared-memory/scripts/rollout_cursor_hooks.py
 python3 ~/code/arango-shared-memory/scripts/rollout_cursor_hooks.py --apply
 
-# Are they still current? Exits 1 if any project is behind, 2 if one is unreadable.
+# Are they still current? Exits 1 if any project is behind, 2 if one is unreadable, 3 if
+# this checkout is itself behind origin (pull it first; --apply refuses for the same reason).
 python3 ~/code/arango-shared-memory/scripts/rollout_cursor_hooks.py --check
 
 # A project that versions .claude/ for its team (contextual-data-fabric) is reported as

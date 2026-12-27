@@ -16,6 +16,8 @@ import os
 import re
 import shutil
 import stat
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -458,6 +460,68 @@ def install(project: Path, *, apply: bool, stamp: str) -> tuple[str, list[str]]:
     return "updated", changes
 
 
+#: What a rollout ships, plus the script that decides how. A checkout that is missing
+#: only other commits (docs, tests) still rolls out exactly what the remote would.
+SHIPPED_PATHS = ("templates", "scripts/rollout_cursor_hooks.py")
+FETCH_TIMEOUT_SECONDS = 20
+#: Exit code: not 1, or a scheduled job would blame the projects for a checkout nobody pulled.
+SOURCE_BEHIND = 3
+#: Git exports these to hooks, and they override -C. The post-merge hook runs this script.
+GIT_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                     "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_VARS}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return subprocess.run(["git", "-C", str(REPO_ROOT), *args], env=env, text=True,
+                          stdin=subprocess.DEVNULL, capture_output=True,
+                          timeout=FETCH_TIMEOUT_SECONDS)
+
+
+def source_state() -> tuple[str, str]:
+    """("current" | "behind" | "unknown", explanation) for this checkout itself.
+
+    A byte comparison says a project differs from these templates, not which side is
+    newer. On 2026-12-27 a checkout three commits old called all 30 up-to-date projects
+    "behind" and printed the --apply that would have put the old hooks back.
+
+    "behind" needs both a missing commit that touches SHIPPED_PATHS and files that
+    differ from the remote's: a branch that was squash-merged lacks the commit but
+    ships the same bytes. "unknown" is an exported copy, a shallow clone, no remote,
+    or no network, where nothing shows that the templates are old.
+    """
+    try:
+        top = _git("rev-parse", "--show-toplevel")
+        if top.returncode or Path(top.stdout.strip()).resolve() != REPO_ROOT:
+            return "unknown", "it is not a git checkout"
+        if _git("rev-parse", "--is-shallow-repository").stdout.strip() == "true":
+            return "unknown", "it is a shallow clone"
+        if _git("remote", "get-url", "origin").returncode:
+            return "unknown", "it has no remote named origin"
+        head = _git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+        branch = head.removeprefix("origin/") or "master"
+        upstream = f"refs/remotes/origin/{branch}"
+        try:
+            fetched = _git("fetch", "--quiet", "--no-tags", "origin",
+                           f"+refs/heads/{branch}:{upstream}").returncode == 0
+        except subprocess.TimeoutExpired:
+            fetched = False
+        missing = _git("rev-list", "--count", f"HEAD..{upstream}", "--", *SHIPPED_PATHS)
+        if missing.returncode:
+            return "unknown", f"origin/{branch} could not be read"
+        count = int(missing.stdout)
+        # Against the working tree, not HEAD: the files on disk are what gets copied.
+        if count and _git("diff", "--quiet", upstream, "--", *SHIPPED_PATHS).returncode:
+            return "behind", (f"origin/{branch} has {count} newer commit(s) that change "
+                              "what the rollout ships")
+        if not fetched:
+            return "unknown", "origin could not be reached"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return "unknown", f"git failed: {type(exc).__name__}"
+    return "current", ""
+
+
 def stale_projects(root: Path) -> tuple[list[tuple[Path, list[str]]],
                                         list[tuple[Path, list[str]]], int]:
     """(stale, errored, total) for every discovered project under *root*.
@@ -501,11 +565,17 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="write changes (default: dry run)")
     parser.add_argument("--check", action="store_true",
                         help="report only projects that are behind, and exit non-zero "
-                             "if any are (1 = stale, 2 = error). For cron and CI.")
+                             "if any are (1 = stale, 2 = error, 3 = this checkout is "
+                             "itself behind origin, so it cannot tell). For cron and CI.")
     parser.add_argument("--project", type=Path,
                         help="refresh this one checkout instead of scanning --root. The only "
                              "way to write to a versioned project (see VERSIONED_PROJECTS).")
+    parser.add_argument("--allow-older", action="store_true",
+                        help="with --apply: write even though this checkout is behind origin, "
+                             "to put an older version back on purpose.")
     args = parser.parse_args()
+    if args.allow_older and not args.apply:
+        parser.error("--allow-older only means something with --apply.")
     if args.check and args.apply:
         parser.error("--check reports; it never writes. Drop one of --check/--apply.")
     if args.check and args.project:
@@ -515,6 +585,19 @@ def main() -> int:
     root = args.root.expanduser().resolve()
     if not args.project and not root.is_dir():
         parser.error(f"scan root does not exist: {root}")
+
+    state, why = source_state()
+    if state == "unknown":
+        print(f"note: cannot confirm that {REPO_ROOT} is current: {why}", file=sys.stderr)
+    elif state == "behind":
+        print(f"{REPO_ROOT} is out of date: {why}.\n"
+              "A project that differs from it may well be newer.\n"
+              f"run: git -C {REPO_ROOT} pull --ff-only", file=sys.stderr)
+        if args.check:
+            return SOURCE_BEHIND
+        if args.apply and not args.allow_older:
+            print("nothing was written (--allow-older writes anyway)", file=sys.stderr)
+            return SOURCE_BEHIND
 
     if args.check:
         stale, errored, total = stale_projects(root)
