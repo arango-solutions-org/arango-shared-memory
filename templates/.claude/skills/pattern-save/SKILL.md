@@ -32,6 +32,15 @@ triage them — this is where LLM judgment enters; the hook deliberately has non
 3. Quality bar is unchanged: only verified, reusable lessons get saved. An empty triage
    (all discarded) is a perfectly good outcome.
 
+`.pattern-capture-git/*.json` is a separate queue. It holds commit subjects and
+bodies of commits not mined before (a rebase or amend is not re-queued), and
+the paths those commits touched.
+It does not hold diffs. The session digest does not mention this directory, so
+triage it when you are already in `/pattern-save` and leave it when you are not.
+Save a verified reusable lesson or discard the commit. `saved_by` is the person
+triaging, not the commit author. Delete each file once its candidates are
+dispatched. An empty triage is a good outcome.
+
 ### Phase 0 — Gather context
 
 First decide the **memory type** (infer from context; ask only if genuinely ambiguous):
@@ -76,6 +85,27 @@ returns the candidates instead (`consolidation_required: true`). When that happe
 - **Force** (genuinely different despite the similarity): re-call with `force: true`.
 
 Tell the user which you chose and why — that judgment is the whole point of the gate.
+
+### Phase 1b — Refuse secrets before any tool call
+
+This check is yours, and it is the only one. The MCP server does not scan for
+secrets: `save-pattern`, `upsert-document` and `embed-document` store or embed
+whatever they are given, and a shared memory is read by every project. (The
+capture hooks scrub what they queue, but a memory you write here does not pass
+through them.)
+
+Scan `problem_description`, `solution_summary`, `why`, `how_to_apply`, `tags`,
+and `source_file`. If a field contains any of these, stop:
+
+- a private key, or a GitHub / Slack / AWS / `sk-` / Bearer token;
+- a URL with a password in it (`postgres://app:pw@db`, `https://root:pw@host:8529`);
+- an assigned secret, including env-style and JSON keys (`password=`, `api_key:`,
+  `ARANGO_PASSWORD=`, `AWS_SECRET_ACCESS_KEY=`, `GITHUB_TOKEN=`, `"password": "..."`);
+- a password on a command line (`mysql -pS3cret`, `curl -u admin:pass`).
+
+Rewrite the example with a placeholder and tell the user which field matched.
+Do not call `save-pattern`, `upsert-document` or `embed-document` until it is
+clean. A placeholder such as `<token>`, `changeme` or `$ARANGO_PASSWORD` is fine.
 
 ### Phase 2 — Write pattern (embed-THEN-insert, single tool)
 

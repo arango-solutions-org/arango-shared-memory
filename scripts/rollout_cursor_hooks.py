@@ -44,6 +44,8 @@ CLAUDE_HOOK_FILES = (
     "dismiss_surfaced.py",
     "reconcile_drift_queue.py",
     "capture_candidates.py",
+    "capture_git.py",
+    "secret_scrub.py",
     "hook_paths.py",
 )
 # Skills were never synced by this tool, only placed once by bootstrap_project.sh (which

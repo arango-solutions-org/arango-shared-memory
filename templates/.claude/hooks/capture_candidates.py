@@ -44,7 +44,9 @@ import time
 
 # The sibling lives beside this file; add its directory for importers that load it by path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from capture_git import mine_repo  # noqa: E402
 from hook_paths import ensure_private_dir  # noqa: E402
+from secret_scrub import scrub  # noqa: E402
 
 QUEUE_DIR = ".pattern-capture-queue"
 MIN_TOOL_CALLS = 5      # skip trivial sessions
@@ -164,6 +166,11 @@ def _text_of(content):
 
 
 def _clean(text, limit=SNIPPET):
+    """Redact secrets before truncating, so a token cut in half is not queued."""
+    try:
+        text = scrub(text)
+    except Exception:  # noqa: BLE001 — a scrub failure must not queue the raw text
+        return "[REDACTED:scrub-error]"
     return re.sub(r"\s+", " ", text or "").strip()[:limit]
 
 
@@ -403,7 +410,10 @@ def _corrected_calls(events):
             if not found:
                 continue
             error, old, new = found
-            tool = old.split()[0] if event["name"] == "Bash" else event["name"]
+            # The tool is a program name in the normal case. Scrub it anyway: a
+            # command whose first token is itself a token must not land in the
+            # summary, which is not passed through _clean.
+            tool = _clean(old.split()[0], 80) if event["name"] == "Bash" else event["name"]
             candidate = {
                 "kind": "resolved-failure",
                 "summary": f"'{tool}' failed, and a changed call worked — "
@@ -547,14 +557,10 @@ def queued_elsewhere(ledger_file):
     return seen
 
 
-def main() -> int:
-    try:
-        payload = json.load(sys.stdin)
-    except Exception:  # noqa: BLE001
-        return 0
+def _queue_transcript(payload):
     transcript = payload.get("transcript_path") or ""
     if not transcript or not os.path.isfile(transcript):
-        return 0
+        return
     session = payload.get("session_id") or os.path.splitext(os.path.basename(transcript))[0]
     session = re.sub(r"[^A-Za-z0-9_-]", "-", str(session))[:80]
     queue_file = os.path.join(QUEUE_DIR, f"{session}.json")
@@ -570,7 +576,7 @@ def main() -> int:
             os.remove(queue_file)
         except OSError:
             pass
-        return 0
+        return
 
     ensure_private_dir(QUEUE_DIR)
     with open(queue_file, "w", encoding="utf-8") as fh:
@@ -584,6 +590,21 @@ def main() -> int:
     queued.update(fingerprint(c) for c in candidates)
     with open(ledger_file, "w", encoding="utf-8") as fh:
         json.dump({"session_id": session, "queued": sorted(queued)}, fh)
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:  # noqa: BLE001
+        return 0
+    try:
+        _queue_transcript(payload)
+    except Exception:  # noqa: BLE001 — the git queue still runs
+        pass
+    try:
+        mine_repo()
+    except Exception:  # noqa: BLE001 — fail open, and never block the transcript queue
+        pass
     return 0
 
 
