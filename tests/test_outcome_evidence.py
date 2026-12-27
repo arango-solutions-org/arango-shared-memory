@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_session_state_location import _Fixture  # noqa: E402
@@ -1002,6 +1003,91 @@ class TestAnEditScriptFollowedByChecksStaysClearable(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAVariableSetInTheCommandIsFollowed(unittest.TestCase):
+    """`W=/scratch/other; cd $W && pytest` names its directory as plainly as a path.
+
+    The hook looked W up in its own environment, never found it, and so filed another
+    repository's red under this project. Seen 2026-12-26: a `ruff check` in a scratch
+    worktree of a second repository blocked an arango-entity-resolution session.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.top = os.path.realpath(self._tmp.name)
+        self.fx = EvidenceFixture(self._tmp.name)
+        self.other = os.path.join(self.top, "other-repo")
+        os.makedirs(self.other)
+        subprocess.run(["git", "init", "-q"], cwd=self.other, check=True)
+        self.fx.track(self.fx.repo, dict(SEARCH, session_id="s1"))
+
+    def where(self, command):
+        return _TRACKER.check_directory(command, "/start")
+
+    def test_the_command_that_was_misfiled(self):
+        self.fx.track(self.fx.repo, dict(session_id="s1", **bash(
+            f"S={self.top}; cd $S/other-repo; V=~/venv/bin; sed -n 1,5p README.md\n"
+            "git add -A .claude\n"
+            "(PYTHONPATH=$PWD/src $V/python -m pytest -q > ../t.log 2>&1; tail -2 ../t.log) &\n"
+            '($V/ruff check . 2>&1 | tail -3; echo "ruff done") &\nwait',
+            ok=False, text="Error: Exit code 1\nFound 419 errors.")))
+        self.assertEqual(self.fx.verifications(), [])
+
+    def test_control_a_variable_naming_this_project_is_recorded(self):
+        """Without this, the test above would pass if nothing were recorded at all."""
+        self.fx.track(self.fx.repo, dict(
+            bash(f"R={self.fx.repo}; cd $R && pytest", ok=False), session_id="s1"))
+        self.assertEqual(len(self.fx.verifications()), 1)
+
+    def test_forms_the_shell_would_follow(self):
+        for command, want in {
+            "W=/a/b; cd $W && pytest": "/a/b",
+            "W=/a/b\ncd ${W}/c\npytest": "/a/b/c",
+            'W="/a b"; cd "$W" && pytest': "/a b",
+            "export W=/a; cd $W && pytest": "/a",
+            "A=/a B=$A/b; cd $B && pytest": "/a/b",
+            "W=/a && cd $W && pytest": "/a",
+            "W=sub; cd $W && pytest": "/start/sub",
+            "W=~/x; cd $W && pytest": os.path.expanduser("~/x"),
+            "cd /a; W=$PWD/b; cd /c; cd $W && pytest": "/a/b",
+            "W=/a; (cd $W && ls); pytest": "/start",
+        }.items():
+            with self.subTest(command=command):
+                self.assertEqual(self.where(command), want)
+
+    def test_a_cd_right_after_a_closing_paren_is_seen(self):
+        for command in ("(ls); cd /b && pytest", "N=$(date); cd /b && pytest",
+                        "(ls)&& cd /b && pytest", "(ls >&2); cd /b; pytest 2>&1 | tail"):
+            with self.subTest(command=command):
+                self.assertEqual(self.where(command), "/b")
+
+    def test_a_value_it_cannot_know_stays_unknown(self):
+        """Guessing here would drop this project's own red checks."""
+        for command in (
+            "W=$(mktemp -d); cd $W && pytest",
+            'W="$(mktemp -d)"; cd $W && pytest',
+            "W=`mktemp -d`; cd $W && pytest",
+            "W=$SURELY_UNSET_DIR_VAR/x; cd $W && pytest",
+            "W=/a; cd ${W%/} && pytest",
+            "W=/a; W=/b; cd $W && pytest",
+            "W=/a; for W in /b /c; do (cd $W && pytest); done",
+            "W=/a; unset W; cd $W && pytest",
+            "ls || W=/a; cd $W && pytest",
+            "ls | W=/a; cd $W && pytest",
+            "W=/a & cd $W && pytest",
+            "(W=/a); cd $W && pytest",
+            "W=/a ls; cd $W && pytest",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.where(command))
+
+    def test_the_environment_is_used_unless_the_command_changes_the_name(self):
+        with mock.patch.dict(os.environ, {"OUTER_DIR": "/env"}):
+            self.assertEqual(self.where("cd $OUTER_DIR/x && pytest"), "/env/x")
+            self.assertEqual(self.where("OUTER_DIR=/set; cd $OUTER_DIR && pytest"), "/set")
+            self.assertIsNone(self.where("read OUTER_DIR; cd $OUTER_DIR && pytest"))
 
 
 class TestOnlyThisProjectsChecksCount(unittest.TestCase):

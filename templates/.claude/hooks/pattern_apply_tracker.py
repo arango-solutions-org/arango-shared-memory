@@ -405,15 +405,69 @@ def verdict(payload):
 #: punctuation_chars. Redirections such as `>&` are punctuation too, but do not
 #: start a command, so they are left out.
 _COMMAND_BREAKS = {"&&", "||", ";", ";;", "|", "|&", "&", "(", ")"}
+#: shlex returns adjacent punctuation as one token, so the `);` of `$(x); cd /y` hid
+#: that a command ended there, and with it the `cd` that followed.
+_PUNCTUATION = re.compile(r"[();<>|&]+")
+_OPERATOR = re.compile(r"&&|\|\||;;|\|&|[<>]+&?|&>+|[();|&]")
+_ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
+#: `$NAME` and `${NAME}`; any other `$` or backtick is something only a shell can evaluate.
+_EXPANSION = re.compile(r"\$(?:\{(\w+)\}|(\w+))|[$`]")
+
+
+def _expand(text, assigned, command, here):
+    """`text` with its variables filled in, or None when any of them is unknowable.
+
+    A name comes from an assignment earlier in the same command, else from the
+    environment. The environment is not consulted for a name the command itself
+    mentions bare (`for D in ...`, `read D`, `unset D`): it may no longer hold.
+    """
+    known = True
+
+    def value(match):
+        nonlocal known
+        name = match.group(1) or match.group(2)
+        if name == "PWD":
+            found = here
+        elif name in assigned:
+            found = assigned[name]
+        elif name and not _bare_mentions(name, command):
+            found = os.environ.get(name)
+        else:
+            found = None
+        if found is None:
+            known = False
+            return ""
+        return found
+
+    expanded = _EXPANSION.sub(value, text)
+    return os.path.expanduser(expanded) if known else None
+
+
+def _bare_mentions(name, command):
+    """How often `name` appears as a word that is not an expansion of it."""
+    return len(re.findall(rf"(?<![\w$])(?<!\$\{{){re.escape(name)}(?!\w)", command))
+
+
+def _assignments(segment):
+    """[(name, raw value)] when the segment only assigns variables, else [].
+
+    `A=1 pytest` is not one: that A exists for pytest alone.
+    """
+    words = segment[1:] if segment[:1] == ["export"] else segment
+    found = [_ASSIGNMENT.fullmatch(word) for word in words]
+    return [m.groups() for m in found] if all(found) else []
 
 
 def check_directory(command, base):
     """The directory the last check in `command` ran in, or None when unknowable.
 
     Follows `cd`/`pushd` from `base` the way the shell would, including a subshell
-    restoring the directory at its closing paren. Returns None for anything it cannot
-    resolve -- `cd -`, an unset variable, a script shlex cannot tokenise -- so the
-    caller keeps its old behaviour instead of guessing.
+    restoring the directory at its closing paren, and a variable the same command set
+    (`W=/scratch/wt; cd $W && pytest`). That form used to be unresolvable, because the
+    hook's own environment never has W, so another repository's red was recorded as
+    this project's. Returns None for anything it cannot resolve -- `cd -`, an unset
+    variable, one set by a command substitution, a loop or more than once, a script
+    shlex cannot tokenise -- so the caller keeps its old behaviour instead of guessing.
     """
     try:
         # Comments go BEFORE the lines are joined (see strip_comments), and shlex's
@@ -426,8 +480,10 @@ def check_directory(command, base):
         tokens = list(lexer)
     except ValueError:
         return None
+    tokens = [part for tok in tokens for part in
+              (_OPERATOR.findall(tok) if _PUNCTUATION.fullmatch(tok) else [tok])]
     here, stack, found = base, [], None
-    segment = []
+    segment, assigned, before = [], {}, ";"
 
     def close(seg, cwd):
         return cwd if seg and VERIFY_RE.match(" ".join(seg)) else None
@@ -437,11 +493,18 @@ def check_directory(command, base):
         tok = tokens[i]
         if tok in _COMMAND_BREAKS:
             found = close(segment, here) or found
-            segment = []
+            for name, raw in _assignments(segment):
+                # Skipped after `||`, and in its own process beside a pipe or before
+                # `&`: whether the shell goes on to see the value is not knowable here.
+                # Neither is which value holds when the name is written twice.
+                sure = (before not in ("||", "|", "|&") and tok not in ("|", "|&", "&")
+                        and _bare_mentions(name, command) == 1)
+                assigned[name] = _expand(raw, assigned, command, here) if sure else None
+            segment, before = [], tok
             if tok == "(":
-                stack.append(here)
+                stack.append((here, dict(assigned)))
             elif tok == ")" and stack:
-                here = stack.pop()
+                here, assigned = stack.pop()
             i += 1
             continue
         if not segment and tok in ("cd", "pushd"):
@@ -453,8 +516,8 @@ def check_directory(command, base):
             if here is None or target == "-":
                 here = None
             else:
-                target = os.path.expandvars(os.path.expanduser(target))
-                here = None if "$" in target else os.path.normpath(
+                target = _expand(target, assigned, command, here)
+                here = None if target is None else os.path.normpath(
                     os.path.join(here, target))
             segment = ["cd"]
             i += 1
