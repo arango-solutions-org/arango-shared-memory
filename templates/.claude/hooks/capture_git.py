@@ -7,12 +7,25 @@ the only writer, and saved_by is the person who triages, so the committer is
 not stored.
 
 The first run in a repository stamps HEAD and queues nothing. Existing history
-is not backfilled. A later run walks only commits that descend from that stamp,
-at most MAX_COMMITS of them, and leaves the rest for the next stop. A stamp
-that is not an ancestor of HEAD is left where it is, so switching to an
-unrelated branch does not dump that branch or forget the line of history we
-were mining. A stamp whose commit is gone (a rebase that dropped it) is moved
-to HEAD without mining.
+is not backfilled. The stamp is a short list of mined tips, newest first, one
+SHA per line (a single-line stamp from before is a one-tip list). A later run
+mines HEAD --not <tips>, at most MAX_COMMITS of them, and leaves the rest for
+the next stop.
+
+A list rather than one SHA, so a rewrite cannot stall the miner. With a single
+stamp that had to be an ancestor of HEAD, an amend, a rebase or a squash merge
+(this org's merge style) left the stamp off HEAD's line for good, and nothing
+was queued again until git gc dropped the old commit: the feature switched
+itself off after the first merged PR. Now the commits a rewrite produced are
+mined, except those whose patch was already mined under an old SHA (git's
+--cherry-pick, against the newest tip), so a rebase does not re-queue a branch
+and a message-only amend queues nothing.
+
+History unrelated to every tip (an orphan branch), or more than UNRELATED_LIMIT
+new commits at once (a long-diverged branch), is not dumped into the queue:
+HEAD is added as a tip without mining, and the older tips are kept, so going
+back to the line we were mining carries on from where it stopped. Tips whose
+commit is gone are dropped; if none is left, HEAD is stamped as on a first run.
 
 Secrets are scrubbed before the file is written. A scrub failure stores a
 marker. A git failure writes nothing and leaves the stamp, so the raw commit
@@ -35,6 +48,8 @@ from secret_scrub import scrub  # noqa: E402
 QUEUE_DIR = ".pattern-capture-git"
 STAMP_NAME = ".last-sha"
 MAX_COMMITS = 20
+MAX_TIPS = 20
+UNRELATED_LIMIT = 200
 SNIPPET = 280
 MAX_PATHS = 20
 GIT_TIMEOUT = 3
@@ -69,24 +84,42 @@ def _stamp_path(cwd):
     return os.path.join(cwd, QUEUE_DIR, STAMP_NAME)
 
 
-def _read_stamp(cwd):
+def _read_tips(cwd):
+    """Mined tips, newest first. Empty when there is no usable stamp."""
     try:
         with open(_stamp_path(cwd), encoding="utf-8") as fh:
-            sha = fh.read().strip()
+            lines = fh.read().split()
     except OSError:
-        return None
-    if re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
-        return sha
-    return None
+        return []
+    tips = []
+    for sha in lines:
+        if re.fullmatch(r"[0-9a-fA-F]{7,64}", sha) and sha not in tips:
+            tips.append(sha)
+    return tips
 
 
-def _write_stamp(cwd, sha):
+def _write_tips(cwd, tips):
     ensure_private_dir(os.path.join(cwd, QUEUE_DIR))
     path = _stamp_path(cwd)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(sha + "\n")
+        fh.write("".join(sha + "\n" for sha in tips[:MAX_TIPS]))
     os.replace(tmp, path)
+
+
+def _next_tips(cwd, newest, covered, tips):
+    """``newest`` first, then the other tips that are not its ancestors.
+
+    ``covered`` are commits this run mined or skipped. ``merge-base
+    --independent`` drops every one that another reaches, so a run that got
+    through all of HEAD's new commits leaves HEAD in place of the old tip on
+    its line. If git fails, the full list is kept: a longer list costs a
+    little, a lost tip re-mines.
+    """
+    candidates = [newest] + [sha for sha in covered + tips if sha != newest]
+    out = _git(cwd, "merge-base", "--independent", *candidates)
+    keep = set(out.split()) if out is not None else set(candidates)
+    return [sha for sha in candidates if sha in keep]
 
 
 def _candidate(cwd, sha):
@@ -113,62 +146,94 @@ def _candidate(cwd, sha):
 
 
 def mine_repo(cwd=None):
-    """Queue commits after the stamp. Returns 0. Writes nothing on failure."""
+    """Queue commits no mined tip reaches. Returns 0. Writes nothing on failure."""
     cwd = cwd or os.getcwd()
     head = _git(cwd, "rev-parse", "HEAD")
     if head is None:
         return 0
     head = head.strip()
-    stamp = _read_stamp(cwd)
-    if stamp is None:
+    tips = _read_tips(cwd)
+    live = [sha for sha in tips if _git(cwd, "cat-file", "-e", f"{sha}^{{commit}}") is not None]
+    if not live:
         try:
-            _write_stamp(cwd, head)
+            _write_tips(cwd, [head])
         except OSError:
-            return 0
+            pass
         return 0
-    if stamp == head:
+    if head in live:
         return 0
-    if _git(cwd, "cat-file", "-e", f"{stamp}^{{commit}}") is None:
+    if _git(cwd, "merge-base", "HEAD", *live) is None:
+        # No history in common with anything mined: note HEAD, mine nothing.
         try:
-            _write_stamp(cwd, head)
+            _write_tips(cwd, [head] + live)
         except OSError:
-            return 0
+            pass
         return 0
-    if _git(cwd, "merge-base", "--is-ancestor", stamp, "HEAD") is None:
+    count = _git(cwd, "rev-list", "--count", "HEAD", "--not", *live)
+    if count is None:
         return 0
-    listed = _git(cwd, "rev-list", "--reverse", f"{stamp}..HEAD")
+    count = int(count.strip() or 0)
+    if count == 0:
+        return 0
+    if count > UNRELATED_LIMIT:
+        try:
+            _write_tips(cwd, [head] + live)
+        except OSError:
+            pass
+        return 0
+    listed = _git(cwd, "rev-list", "--reverse", "--topo-order", "HEAD", "--not", *live)
     if listed is None:
         return 0
-    shas = [line.strip() for line in listed.splitlines() if line.strip()][:MAX_COMMITS]
-    recorded = []
-    last = None
-    for sha in shas:
+    ordered = [line.strip() for line in listed.splitlines() if line.strip()]
+
+    # HEAD is off every mined line (an amend, a rebase, a squash merge, a
+    # branch switch): skip what was already mined under another SHA, comparing
+    # patches with the newest tip that shares history with HEAD. If patch ids
+    # cannot be computed in time, mine everything rather than stall.
+    fresh, since = None, live[0]
+    if not any(_git(cwd, "merge-base", "--is-ancestor", sha, "HEAD") is not None for sha in live):
+        since = next((sha for sha in live if _git(cwd, "merge-base", sha, "HEAD") is not None), since)
+        out = _git(cwd, "rev-list", "--right-only", "--cherry-pick", f"{since}...HEAD")
+        if out is not None:
+            fresh = set(out.split())
+
+    recorded, covered, last = [], [], None
+    for sha in ordered:
+        if fresh is not None and sha not in fresh:
+            covered.append(sha)
+            continue
+        if len(recorded) >= MAX_COMMITS:
+            break
         candidate = _candidate(cwd, sha)
         if candidate is None:
             break
         recorded.append(candidate)
+        covered.append(sha)
         last = sha
-    if not recorded or last is None:
+    if not covered:
         return 0
-    payload = {
-        "source": "git",
-        "since": stamp,
-        "until": last,
-        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "note": "Commit subjects and bodies mined since the last stamped SHA. "
-                "Paths touched, not the diff. Review with /pattern-save, then "
-                "delete this file. The session digest does not count this directory. "
-                "saved_by is the person who triages, not the commit author.",
-        "candidates": recorded,
-    }
+    finished = covered[-1] == ordered[-1]
     try:
-        ensure_private_dir(os.path.join(cwd, QUEUE_DIR))
-        path = os.path.join(cwd, QUEUE_DIR, f"{last}.json")
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2)
-        os.replace(tmp, path)
-        _write_stamp(cwd, last)
+        if recorded:
+            payload = {
+                "source": "git",
+                "since": since,
+                "until": last,
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "note": "Subjects and bodies of commits not mined before. "
+                        "Paths touched, not the diff. Review with /pattern-save, then "
+                        "delete this file. The session digest does not count this directory. "
+                        "saved_by is the person who triages, not the commit author.",
+                "candidates": recorded,
+            }
+            ensure_private_dir(os.path.join(cwd, QUEUE_DIR))
+            path = os.path.join(cwd, QUEUE_DIR, f"{last}.json")
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2)
+            os.replace(tmp, path)
+        newest = head if finished else covered[-1]
+        _write_tips(cwd, _next_tips(cwd, newest, [] if finished else covered, live))
     except OSError:
         return 0
     return 0

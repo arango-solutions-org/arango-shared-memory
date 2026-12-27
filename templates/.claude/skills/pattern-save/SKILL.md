@@ -33,7 +33,8 @@ triage them — this is where LLM judgment enters; the hook deliberately has non
    (all discarded) is a perfectly good outcome.
 
 `.pattern-capture-git/*.json` is a separate queue. It holds commit subjects and
-bodies mined since the last stamped SHA, and the paths those commits touched.
+bodies of commits not mined before (a rebase or amend is not re-queued), and
+the paths those commits touched.
 It does not hold diffs. The session digest does not mention this directory, so
 triage it when you are already in `/pattern-save` and leave it when you are not.
 Save a verified reusable lesson or discard the commit. `saved_by` is the person
