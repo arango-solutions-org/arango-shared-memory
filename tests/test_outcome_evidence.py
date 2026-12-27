@@ -1086,3 +1086,151 @@ class TestOnlyThisProjectsChecksCount(unittest.TestCase):
         self.fx.track(self.fx.repo, dict(bash("pytest", ok=False), session_id="s1",
                                          cwd=self.other))
         self.assertEqual(self.fx.verifications(), [])
+
+
+class TestACommentDoesNotHideWhereACheckRan(unittest.TestCase):
+    """Issue #38. check_directory joined a command's lines and gave them to POSIX
+    shlex, whose comment then ran to the end of the now single line: one comment line,
+    or a script's shebang inside a heredoc, erased every `cd` and check after it. The
+    directory came back unknown, unknown counted as this project, and another
+    repository's red suite was pinned on a project that could never turn it green.
+    Seen in a real session: a mutation script's deliberate failures, written via
+    `cat > s.sh <<'SH'` with a `#!/usr/bin/env bash` first line.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.fx = EvidenceFixture(self._tmp.name)
+        self.other = os.path.join(self._tmp.name, "other-repo")
+        os.makedirs(self.other)
+        subprocess.run(["git", "init", "-q"], cwd=self.other, check=True)
+        self.fx.track(self.fx.repo, dict(SEARCH, session_id="s1"))
+
+    def red(self, command):
+        self.fx.track(self.fx.repo, dict(bash(command, ok=False), session_id="s1"))
+
+    def assert_not_recorded(self, command):
+        self.red(command)
+        self.assertEqual(self.fx.verifications(), [], command)
+
+    def test_a_comment_line_before_the_cd(self):
+        self.assert_not_recorded(f"# run the other repo's suite\ncd {self.other}\n"
+                                 "python3 -m pytest -q")
+
+    def test_a_shebang_in_a_heredoc_written_script(self):
+        self.assert_not_recorded(
+            f"cat > /tmp/s.sh <<'SH'\n#!/usr/bin/env bash\necho hi\nSH\n"
+            f"bash /tmp/s.sh\ncd {self.other} && python3 -m pytest -q")
+
+    def test_a_trailing_comment(self):
+        self.assert_not_recorded(f"cd {self.other} && python3 -m pytest -q  # theirs")
+
+    def test_a_hash_that_is_not_a_comment_does_not_swallow_the_cd(self):
+        # Quoted, mid-word, and parameter-length forms are not comments in bash.
+        for cmd in (f'git log --grep "#38" ; cd {self.other} && pytest',
+                    f"echo a#b ; cd {self.other} && pytest",
+                    f"echo ${{#HOME}} ; cd {self.other} && pytest"):
+            with self.subTest(cmd=cmd):
+                self.assert_not_recorded(cmd)
+
+    def test_control_a_comment_before_a_cd_into_this_project_is_recorded(self):
+        """Without this, the tests above would pass if nothing were recorded at all."""
+        self.red(f"# ours\ncd {self.fx.repo}\npython3 -m pytest -q")
+        self.assertEqual(len(self.fx.verifications()), 1)
+
+    def test_a_commented_out_check_is_not_a_check(self):
+        """The other parser: a check inside a comment never runs."""
+        self.assertFalse(_TRACKER.is_verification("ls  # ; pytest -q"))
+        self.assertFalse(_TRACKER.is_verification("# pytest -q\nls"))
+        self.assertTrue(_TRACKER.is_verification("pytest -q  # the suite"))
+
+    def test_a_trailing_comment_does_not_steal_the_exit_status(self):
+        # `pytest ; # done` exits with pytest's status: the comment is not a command.
+        self.assertTrue(_TRACKER.status_is_the_checks("pytest -q ; # done"))
+
+
+class TestStripComments(unittest.TestCase):
+    def test_bash_rules(self):
+        strip = _TRACKER.strip_comments
+        cases = {
+            "a # c\nb": "a \nb",                 # ends at its own newline
+            "# whole line\nb": "\nb",
+            "#!/usr/bin/env bash\ncd /x": "\ncd /x",
+            "echo '# not' \"# not\"": "echo '# not' \"# not\"",
+            "echo a#b ${#v} $#": "echo a#b ${#v} $#",
+            "x;#c\ny": "x;\ny",                   # after an operator
+            "echo \\# not": "echo \\# not",       # escaped
+            "echo 'multi\n# still quoted'\nz": "echo 'multi\n# still quoted'\nz",
+            "trailing # comment": "trailing ",
+        }
+        for raw, want in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(strip(raw), want)
+
+
+class TestAnUnlocatedRedStaysClearable(unittest.TestCase):
+    """Issue #38's second half. A red whose directory was unknown is recorded as this
+    project's, deliberately. But if it really was another repository's suite, the
+    honest green, re-running it where it lives, resolves ELSEWHERE and was dropped,
+    so the red could never clear. Such a green now settles a red that was only
+    assumed to be this project's, and nothing else."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.fx = EvidenceFixture(self._tmp.name)
+        self.other = os.path.join(self._tmp.name, "other-repo")
+        os.makedirs(self.other)
+        subprocess.run(["git", "init", "-q"], cwd=self.other, check=True)
+        self.fx.track(self.fx.repo, dict(SEARCH, session_id="s1"))
+
+    def contest(self, red_cmd):
+        self.fx.track(self.fx.repo, dict(bash(red_cmd, ok=False), session_id="s1"))
+        self.fx.track(self.fx.repo, dict(applied("worked"), session_id="s1"))
+        self.assertIsNotNone(self.fx.state().get("contested"))
+
+    def green_elsewhere(self, check="python3 -m pytest -q"):
+        self.fx.track(self.fx.repo, dict(
+            bash(f"cd {self.other} && {check}", stdout="9 passed"), session_id="s1"))
+
+    def test_a_red_of_unknown_location_is_cleared_by_that_check_green_elsewhere(self):
+        self.contest("cd $SURELY_UNSET_DIR_VAR && python3 -m pytest -q")
+        self.assertEqual(self.fx.state()["red_checks"]["pytest"]["location"], "unknown")
+        self.green_elsewhere()
+        self.assertIsNone(self.fx.state().get("contested"))
+        self.assertEqual(self.fx.state().get("red_checks"), {})
+
+    def test_a_red_known_to_be_this_projects_is_not(self):
+        """The guard on the other side: a located red needs a green HERE."""
+        self.contest(f"cd {self.fx.repo} && python3 -m pytest -q")
+        self.green_elsewhere()
+        self.assertIsNotNone(self.fx.state().get("contested"))
+
+    def test_a_different_check_green_elsewhere_does_not(self):
+        self.contest("cd $SURELY_UNSET_DIR_VAR && python3 -m pytest -q")
+        self.green_elsewhere("ruff check .")
+        self.assertIsNotNone(self.fx.state().get("contested"))
+
+    def test_an_ambiguous_green_elsewhere_does_not(self):
+        # Two checks and a pager owning the status: "9 passed" proves neither.
+        self.contest("cd $SURELY_UNSET_DIR_VAR && python3 -m pytest -q")
+        # pytest first, so a mutation that trusts idents[0] would clear the red.
+        self.green_elsewhere("python3 -m pytest -q ; ruff check . | tail -3")
+        self.assertIsNotNone(self.fx.state().get("contested"))
+
+    def test_a_red_from_before_locations_were_recorded_is_clearable(self):
+        """A session stuck before this fix must be able to get out."""
+        self.contest("cd $SURELY_UNSET_DIR_VAR && python3 -m pytest -q")
+        state = self.fx.state()
+        for entry in state["red_checks"].values():
+            entry.pop("location")
+        self.fx.write_state(self.fx.repo, "s1", state)
+        self.green_elsewhere()
+        self.assertIsNone(self.fx.state().get("contested"))
+
+    def test_the_green_elsewhere_is_not_recorded_as_this_projects_check(self):
+        self.contest("cd $SURELY_UNSET_DIR_VAR && python3 -m pytest -q")
+        before = len(self.fx.verifications())
+        self.green_elsewhere()
+        self.assertEqual(len(self.fx.verifications()), before)

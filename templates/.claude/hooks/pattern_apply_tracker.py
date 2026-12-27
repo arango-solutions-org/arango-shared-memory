@@ -101,9 +101,60 @@ MAX_VERIFICATIONS = 20
 MAX_CMD = 1000
 
 
+#: Where a `#` begins a word, and so a comment: after whitespace or an operator.
+#: `${#arr}`, `$#`, `a#b` and a URL's `#frag` are not comments; bash agrees.
+_WORD_BREAK = set(" \t\n;&|()<>")
+
+
+def strip_comments(command):
+    """The command with its shell comments removed and every newline kept.
+
+    Both parsers in this module read a command as a whole, and both used to treat
+    a `#` wrongly. check_directory joined the lines and handed them to POSIX shlex,
+    whose comment ran to the end of the now single line, so one comment line (or a
+    script's shebang in a heredoc) erased every `cd` and every check after it.
+    is_verification read a commented-out `; pytest` as a check. Removing comments
+    here, once, with bash's rule, before either parser runs, is what keeps the two
+    from disagreeing about where a check ran and whether it ran at all.
+
+    Bash's rule: `#` starts a comment only at the start of a word and outside
+    quotes, and the comment ends at its own newline. Quote state carries across
+    lines, so a multi-line quoted string keeps its `#`s.
+    """
+    out, i, n = [], 0, len(command or "")
+    quote, prev = None, "\n"
+    while i < n:
+        c = command[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                out.append(command[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            prev, i = c, i + 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(command[i:i + 2])
+            prev, i = command[i + 1], i + 2
+            continue
+        if c == "#" and prev in _WORD_BREAK:
+            nl = command.find("\n", i)
+            if nl == -1:
+                break
+            i = nl  # the newline itself is kept: it ends a command
+            continue
+        if c in "'\"":
+            quote = c
+        out.append(c)
+        prev, i = c, i + 1
+    return "".join(out)
+
+
 def _masked(command):
-    """The command with quoted spans blanked, for structural inspection."""
-    return _REDIRECT_AMP.sub(r"\1 ", _QUOTED.sub(" ", command or ""))
+    """The command with comments removed and quoted spans blanked, for inspection."""
+    return _REDIRECT_AMP.sub(r"\1 ", _QUOTED.sub(" ", strip_comments(command or "")))
 
 
 def status_segment(command):
@@ -365,9 +416,13 @@ def check_directory(command, base):
     caller keeps its old behaviour instead of guessing.
     """
     try:
-        lexer = shlex.shlex(command.replace("\n", " ; "), posix=True,
+        # Comments go BEFORE the lines are joined (see strip_comments), and shlex's
+        # own comment handling is switched off: after the join it has no newline to
+        # stop at, and it also cuts mid-word (`a#b`), which bash does not.
+        lexer = shlex.shlex(strip_comments(command).replace("\n", " ; "), posix=True,
                             punctuation_chars=True)
         lexer.whitespace_split = True
+        lexer.commenters = ""
         tokens = list(lexer)
     except ValueError:
         return None
@@ -439,18 +494,34 @@ def ran_in_another_project(payload, command):
     Anything undecidable returns False, which keeps the behaviour this had before.
     """
     base = payload.get("cwd") or os.getcwd()
+    return check_location(payload, command) == ELSEWHERE
+
+
+#: Where a check ran, relative to this session's project.
+HERE, ELSEWHERE, UNKNOWN = "here", "elsewhere", "unknown"
+
+
+def check_location(payload, command):
+    """HERE, ELSEWHERE, or UNKNOWN when the directory cannot be resolved.
+
+    UNKNOWN is still recorded as this project's check, as it always was: an unset
+    variable or `cd -` is not evidence of another project. But a red recorded that
+    way carries the fact that nobody knew where it ran (see _record_check), because
+    the green that would honestly clear it may resolve ELSEWHERE.
+    """
+    base = payload.get("cwd") or os.getcwd()
     where = check_directory(command, base)
     if not where or not os.path.isdir(where):
-        return False
+        return UNKNOWN
     where = os.path.realpath(where)
     root = os.path.realpath(project_root())
     if where == root or where.startswith(root + os.sep):
-        return False
+        return HERE
     theirs, ours = _common_dir(where), _common_dir(root)
     if theirs and ours:
-        return theirs != ours
+        return ELSEWHERE if theirs != ours else HERE
     # Outside the project's tree and not in its repository (or no repository at all).
-    return True
+    return ELSEWHERE
 
 
 def check_identity(command):
@@ -580,8 +651,12 @@ def _refresh_contest(state):
     return state["contested"]
 
 
-def _record_check(state, command, passed, code, when):
-    """Fold one verification into the ledger and the set of currently-red checks."""
+def _record_check(state, command, passed, code, when, location=HERE):
+    """Fold one verification into the ledger and the set of currently-red checks.
+
+    A red stores its ``location``, so that _clear_unlocated_red can tell a red known
+    to be this project's from one that was only assumed to be.
+    """
     key = check_identity(command)
     shown = norm_command(command)
     entries = [e for e in state.get("verifications", []) if isinstance(e, dict)]
@@ -601,8 +676,48 @@ def _record_check(state, command, passed, code, when):
         reds.pop(shown, None)
     else:
         for ident in idents:
-            reds[ident] = {"cmd": shown, "check": ident, "exit": code, "at": when}
+            reds[ident] = {"cmd": shown, "check": ident, "exit": code, "at": when,
+                           "location": location}
     state["red_checks"] = reds
+
+
+def _clear_unlocated_red(state, command):
+    """Pop the red for this command's check if its location was never known.
+
+    Returns True when something was cleared. A red recorded with an UNKNOWN location
+    (or by a version that recorded no location at all) was only assumed to be this
+    project's. If it was really another repository's suite, the honest way to turn it
+    green is to re-run that suite where it lives, and that green resolves ELSEWHERE,
+    so it is never recorded here. Without this the red could be cleared only by
+    re-running the check in a form the tracker happens to attribute to this project,
+    or by a fabricated `outcome='failed'`: an unsatisfiable gate, which this module
+    must never ship (issue #38).
+
+    The price, accepted: a genuine red of this project recorded with an unknown
+    location (`cd $DIR && pytest`) can be cleared by a green of the same check in
+    another repository. That takes a deliberate act, and the red's own evidence was
+    already uncertain. A red whose location WAS known never clears this way.
+    """
+    idents = check_identities(command)
+    if len(idents) != 1:
+        return False   # an ambiguous green proves nothing about any one check
+    reds = _refile_whole_line_reds(dict(state.get("red_checks") or {}),
+                                   state.get("verifications") or [])
+    entry = reds.get(idents[0])
+    if not entry or entry.get("location") == HERE:
+        return False
+    reds.pop(idents[0])
+    state["red_checks"] = reds
+    return True
+
+
+def _settle_unlocated_red(payload, command):
+    """The ELSEWHERE-green path: load, clear an unlocated red, save only on change."""
+    path = _cheap_state_path(_event_id(payload))
+    state = _load(path)
+    if _clear_unlocated_red(state, command):
+        _refresh_contest(state)
+        _save(path, state)
 
 
 def _refile_whole_line_reds(reds, ledger=()):
@@ -714,7 +829,10 @@ def update(payload):
         passed, code = verdict(payload)
         if passed is None:
             return out
-        if ran_in_another_project(payload, command):
+        location = check_location(payload, command)
+        if location == ELSEWHERE:
+            if passed:
+                _settle_unlocated_red(payload, command)
             return out
         # Record even with nothing surfaced yet. Requiring a prior pattern-search
         # dropped every check run BEFORE the first one, which is the ordinary order:
@@ -725,7 +843,7 @@ def update(payload):
         sid = _event_id(payload)
         path = _cheap_state_path(sid)
         state = _load(path)
-        _record_check(state, command, passed, code, _now())
+        _record_check(state, command, passed, code, _now(), location)
         out["contested"] = _refresh_contest(state)
         _save(path, state)
         return out
