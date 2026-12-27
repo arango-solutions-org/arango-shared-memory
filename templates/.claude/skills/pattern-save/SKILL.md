@@ -77,29 +77,35 @@ returns the candidates instead (`consolidation_required: true`). When that happe
 - **Update** the existing memory (new details, same lesson): merge fields with `upsert-document`
   — and if you changed `problem_description` or `solution_summary`, ALSO set
   `"embedding_pending": true` in the same update so maintenance re-embeds it. Never leave an
-  edited memory with a stale vector. A text update appends one scrubbed line to
-  `revision_notes` on the kept document.
+  edited memory with a stale vector.
 - **Replace** it (the old memory is now wrong/obsolete): re-call `save-pattern` with
   `supersedes_key: "<candidate _key>"` — the old one is invalidated bi-temporally
-  (valid_to closed, demoted from ranking) and linked via `pattern_supersedes`. The edge
-  stores a short scrubbed quote from the new memory and `supporting_key`, the new `_key`.
-  History is kept: `pattern-search(as_of=...)` can still see what was believed before.
-  `consolidation_required` saved nothing, so there is no quote until you update or replace.
+  (valid_to closed, demoted from ranking) and linked via `pattern_supersedes`. History is kept:
+  `pattern-search(as_of=...)` can still see what was believed before.
 - **Force** (genuinely different despite the similarity): re-call with `force: true`.
 
 Tell the user which you chose and why — that judgment is the whole point of the gate.
 
 ### Phase 1b — Refuse secrets before any tool call
 
+This check is yours, and it is the only one. The MCP server does not scan for
+secrets: `save-pattern`, `upsert-document` and `embed-document` store or embed
+whatever they are given, and a shared memory is read by every project. (The
+capture hooks scrub what they queue, but a memory you write here does not pass
+through them.)
+
 Scan `problem_description`, `solution_summary`, `why`, `how_to_apply`, `tags`,
-and `source_file`. If a field contains a private key, a GitHub / Slack / AWS /
-`sk-` / Bearer token, a URL with a password, or an assigned secret
-(`password=`, `api_key=`, and the same shapes), stop. Rewrite the example with
-a placeholder and tell the user which field matched. Do not call `save-pattern`,
-`upsert-document`, or `embed-document`. `save-pattern` refuses those same shapes
-before it embeds the text. On the fallback below, `upsert-document` refuses a
-`shared_patterns` write and `embed-document` refuses before the embedding
-request. A placeholder such as `<token>` or `changeme` is fine.
+and `source_file`. If a field contains any of these, stop:
+
+- a private key, or a GitHub / Slack / AWS / `sk-` / Bearer token;
+- a URL with a password in it (`postgres://app:pw@db`, `https://root:pw@host:8529`);
+- an assigned secret, including env-style and JSON keys (`password=`, `api_key:`,
+  `ARANGO_PASSWORD=`, `AWS_SECRET_ACCESS_KEY=`, `GITHUB_TOKEN=`, `"password": "..."`);
+- a password on a command line (`mysql -pS3cret`, `curl -u admin:pass`).
+
+Rewrite the example with a placeholder and tell the user which field matched.
+Do not call `save-pattern`, `upsert-document` or `embed-document` until it is
+clean. A placeholder such as `<token>`, `changeme` or `$ARANGO_PASSWORD` is fine.
 
 ### Phase 2 — Write pattern (embed-THEN-insert, single tool)
 
