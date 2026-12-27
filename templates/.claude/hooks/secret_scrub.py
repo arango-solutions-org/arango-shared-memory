@@ -15,9 +15,13 @@ from __future__ import annotations
 
 import re
 
+# A value that names a secret rather than being one: a placeholder, a shell or
+# template variable ($ARANGO_PASSWORD, ${TOKEN}), or text this module already
+# redacted, so a second scrub leaves the first one's rule name in place.
 _PLACEHOLDER = re.compile(
     r"(?i)^(?:changeme|password|secret|example|placeholder|redacted|todo|"
-    r"xxx+|\*+|your[-_a-z0-9]*|<[^>]+>)$"
+    r"xxx+|\*+|your[-_a-z0-9]*|<[^>]+>|"
+    r"\$\{?[a-z_][a-z0-9_]*\}?|\[REDACTED:[a-z_\-]+\])$"
 )
 
 # (rule name, compiled pattern, group index of the secret itself or None for
@@ -38,17 +42,37 @@ _RULES = (
     ("api_key", re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}\b"), None),
     ("bearer_token", re.compile(r"(?i)\b(Bearer\s+)([A-Za-z0-9._\-]{20,})"), 2),
     (
+        # Any scheme, so an Arango endpoint (https://root:pw@host:8529) is
+        # covered as well as database URLs. The password stops at "/" so a
+        # port or path is never taken for it.
         "url_password",
+        re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^\s:/@]+:)([^@\s/]+)(@)"),
+        2,
+    ),
+    (
+        # The key is the end of an identifier, so ARANGO_PASSWORD,
+        # AWS_SECRET_ACCESS_KEY, OPENAI_API_KEY and GITHUB_TOKEN match, while
+        # secret_scrub.py:93 and max_tokens do not. The optional quote after the
+        # key is what lets {"password": "..."} match.
+        "assigned_secret",
         re.compile(
-            r"\b((?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp)://[^\s:/]+:)([^@\s]{4,})(@)"
+            r"(?i)([a-z0-9_\-]*(?:password|passwd|passphrase|secret|api[_-]?key|"
+            r"access[_-]?key|token)(?![a-z0-9_\-])['\"]?\s*[=:]\s*['\"]?)([^\s'\"]{8,})"
         ),
         2,
     ),
     (
-        "assigned_secret",
+        # mysql -pS3cret: the password is glued to -p (a bare -p prompts).
+        # Case-sensitive, because -P is the port.
+        "cli_password",
+        re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n|;&]*?\s-p)([^\s'\"]+)"),
+        2,
+    ),
+    (
+        # curl -u admin:pass / --user=admin:pass. A user with no colon prompts.
+        "cli_password",
         re.compile(
-            r"(?i)(\b(?:password|passwd|api[_-]?key|access[_-]?key|client[_-]?secret|secret)\b"
-            r"\s*[=:]\s*['\"]?)([^\s'\"]{8,})"
+            r"(\bcurl\b[^\n|;&]*?\s(?:-u|--user)(?:\s+|=)['\"]?[^\s:'\"]+:)([^\s'\"]+)"
         ),
         2,
     ),
@@ -72,7 +96,7 @@ def findings(text):
                 continue
             matched = True
             break
-        if matched:
+        if matched and name not in found:
             found.append(name)
     return found
 
@@ -90,7 +114,10 @@ def scrub(text):
             token = f"[REDACTED:{name}]"
             if group is None:
                 return token
-            return match.group(0).replace(secret, token, 1)
+            # Splice by position, not by text: the same text can occur earlier
+            # in the match (postgres://postgres:postgres@db).
+            whole, offset = match.group(0), match.start(0)
+            return whole[: match.start(group) - offset] + token + whole[match.end(group) - offset :]
 
         return pattern.sub(repl, current)
 

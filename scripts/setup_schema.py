@@ -316,6 +316,14 @@ def main() -> int:
 
     print("Ensuring schema validation ...")
     for collection, schema in SCHEMAS.items():
+        # Not every schema is on a collection this script creates:
+        # pattern_supersedes is an edge collection that migrate.py m002 creates
+        # with the graph, and m005 attaches its schema there. install.py runs
+        # this script first, so on a new database the collection is not there yet.
+        if not db.has_collection(collection):
+            print(f"  schema validation on {collection!r}: deferred "
+                  "(collection not created yet; migrate.py applies it)")
+            continue
         ensure_schema(db, collection, schema)
 
     print("Verifying ...")
