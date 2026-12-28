@@ -10,10 +10,11 @@ Sequence (each step is idempotent; the whole run is safe to repeat):
   4. patch/observation provenance
                             patch_from_project + observation_from_project edges,
                             auto-creating registry nodes so nothing is orphaned
-  5. phase3_lifecycle.py    supersede near-duplicates / TTL / stale report
+  5. phase3_lifecycle.py    TTL / stale report (supersede edge definition only)
   5b. curate.py             write the curation report (retirement candidates by
-                            exposure, capture-queue backlog). Report only: it
-                            retires nothing until a human ticks it and runs --apply
+                            exposure, near-duplicates, capture-queue backlog).
+                            Report only: it retires or supersedes nothing until a
+                            human ticks it and runs --apply
   6. phase2b_extract.py     LLM-extracted edges — ONLY with --with-llm (costs money)
   7. verify.py              health + adoption scorecard (skip with --skip-verify)
 

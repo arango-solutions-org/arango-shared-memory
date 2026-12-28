@@ -173,15 +173,31 @@ class TestTheWritePath(unittest.TestCase):
     def test_keep_and_retire_never_touch_a_dead_memory(self):
         self.assertIn("p.superseded != true AND p.valid_to == null", curate.KEEP_AQL)
 
+    @staticmethod
+    def guard(section):
+        """The `if not confirmed:` block, read by indentation: (start, body lines)."""
+        m = re.search(r"^( *)if not confirmed:\n", section, re.M)
+        if not m:
+            return None, []
+        body = []
+        for line in section[m.end():].splitlines():
+            if line.strip() and len(line) - len(line.lstrip()) <= len(m.group(1)):
+                break
+            body.append(line)
+        return m.start(), [ln for ln in body if ln.strip()]
+
     def test_every_write_is_behind_yes(self):
         restore = self.main[self.main.index('_arg("--restore")'):self.main.index('_arg("--apply")')]
         apply = self.main[self.main.index('_arg("--apply")'):self.main.index("too_young(")]
-        for section, queries in ((restore, ("RESTORE_AQL",)), (apply, ("RETIRE_AQL", "KEEP_AQL"))):
-            guard = re.search(r"if not confirmed:\n(.*\n){0,6}?\s+return 0", section)
-            self.assertIsNotNone(guard, "a dry-run guard that returns before writing")
+        for section, queries in ((restore, ("RESTORE_AQL", "UNEDGE_AQL")),
+                                 (apply, ("RETIRE_AQL", "KEEP_AQL", "EDGE_AQL"))):
+            start, body = self.guard(section)
+            self.assertIsNotNone(start, "a dry-run guard")
+            self.assertEqual(body[-1].strip(), "return 0", "the guard returns before writing")
+            self.assertNotIn("_AQL", "".join(body), "the guard itself runs no write query")
             for q in queries:
                 with self.subTest(q=q):
-                    self.assertGreater(section.index(f"execute({q}"), guard.start())
+                    self.assertGreater(section.index(f"execute({q}"), start)
 
     def test_the_undo_is_printed_before_the_retire_runs(self):
         self.assertLess(self.main.index("--restore {batch} --yes"),
@@ -191,7 +207,8 @@ class TestTheWritePath(unittest.TestCase):
         self.assertIn("secrets.token_hex", self.main[:self.main.index("execute(RETIRE_AQL")])
 
     def test_no_reserved_word_is_used_as_a_bare_object_key(self):
-        for name in ("LOAD_AQL", "RETIRE_AQL", "RESTORE_AQL", "KEEP_AQL"):
+        for name in ("LOAD_AQL", "RETIRE_AQL", "RESTORE_AQL", "KEEP_AQL", "EDGE_AQL",
+                     "UNEDGE_AQL", "EMBEDDINGS_AQL", "NEIGHBOURS_AQL"):
             for key in BARE_KEY.findall(getattr(curate, name)):
                 with self.subTest(query=name, key=key):
                     self.assertNotIn(key.upper(), RESERVED)
@@ -200,6 +217,117 @@ class TestTheWritePath(unittest.TestCase):
         read = set(re.findall(r'mem\.get\("(\w+)"\)', self.src))
         kept = set(re.findall(r'"(\w+)"', curate.LOAD_AQL[curate.LOAD_AQL.index("KEEP("):]))
         self.assertLessEqual(read, kept, f"LOAD_AQL drops {read - kept}")
+
+
+class TestDuplicates(unittest.TestCase):
+    """Near-duplicates are proposed, never demoted unattended (phase3 did until 2026-12-28)."""
+
+    def setUp(self):
+        self.old = mem("old", days_ago=200, usage_count=4, problem_description="older copy")
+        self.new = mem("new", days_ago=10, problem_description="newer copy")
+
+    def test_the_older_copy_is_proposed_naming_the_newer(self):
+        dups = curate.duplicates([("old", "new", 0.95)], [self.old, self.new])
+        self.assertEqual(dups, {"old": {"by": "new", "sim": 0.95}})
+        cands = curate.candidates([self.old, self.new], {}, NOW, dups)
+        self.assertEqual([(c["_key"], c["signal"], c["duplicate_of"]) for c in cands],
+                         [("old", "duplicate", "new")])
+        self.assertEqual(cands[0]["duplicate_desc"], "newer copy")
+
+    def test_input_order_does_not_change_which_half_is_proposed(self):
+        a = curate.duplicates([("old", "new", 0.95)], [self.old, self.new])
+        b = curate.duplicates([("new", "old", 0.95)], [self.new, self.old])
+        self.assertEqual(a, b)
+
+    def test_a_created_at_tie_splits_by_key_whichever_way_round(self):
+        x, y = mem("a", days_ago=50), mem("b", days_ago=50)
+        self.assertEqual(curate.duplicates([("a", "b", 0.99)], [x, y]),
+                         curate.duplicates([("b", "a", 0.99)], [y, x]))
+        self.assertEqual(list(curate.duplicates([("a", "b", 0.99)], [x, y])), ["a"])
+
+    def test_below_the_threshold_self_matches_and_dead_partners_are_ignored(self):
+        dead = mem("dead", days_ago=5, superseded=True)
+        mems = [self.old, self.new, dead]
+        self.assertEqual(curate.duplicates([("old", "new", 0.89)], mems), {})
+        self.assertEqual(curate.duplicates([("old", "old", 1.0)], mems), {})
+        self.assertEqual(curate.duplicates([("old", "dead", 0.99)], mems), {})
+        self.assertEqual(curate.duplicates([("old", "missing", 0.99)], mems), {})
+        self.assertEqual(curate.duplicates([("old", "new", 0.85)], mems, sim=0.80),
+                         {"old": {"by": "new", "sim": 0.85}})
+
+    def test_several_newer_copies_name_the_closest(self):
+        newer2 = mem("new2", days_ago=5)
+        dups = curate.duplicates([("old", "new", 0.91), ("old", "new2", 0.97),
+                                  ("new", "new2", 0.80)], [self.old, self.new, newer2])
+        self.assertEqual(dups, {"old": {"by": "new2", "sim": 0.97}})
+
+    def test_failing_outranks_duplicate_and_a_keep_protects_it(self):
+        self.assertEqual(curate.classify(mem(applied_failed=2), 0, NOW, duplicate_of="n"),
+                         "failing")
+        self.assertEqual(curate.classify(mem(usage_count=9), 0, NOW, duplicate_of="n"),
+                         "duplicate")
+        self.assertIsNone(curate.classify(mem(curation_kept_at=iso(1)), 0, NOW,
+                                          duplicate_of="n"))
+        self.assertIsNone(curate.classify(mem(superseded=True), 0, NOW, duplicate_of="n"))
+
+    def test_the_report_ticks_only_the_older_key_and_shows_both_texts(self):
+        dups = curate.duplicates([("old", "new", 0.95)], [self.old, self.new])
+        cands = curate.candidates([self.old, self.new], {}, NOW, dups)
+        text = curate.render_report(cands, [], 0, 2, NOW, "/r.md",
+                                    {"min_age": 60, "keep_days": 180})
+        self.assertIn("### Duplicate (1)", text)
+        self.assertIn("duplicate of `new` (similarity 0.950)", text)
+        self.assertIn("  - newer: newer copy", text)
+        self.assertEqual(curate.parse_unticked(text), ["old"])
+        self.assertEqual(curate.parse_ticked(text.replace("- [ ] `old`", "- [x] `old`")),
+                         ["old"])
+
+    def test_a_skipped_duplicate_check_is_said_not_hidden(self):
+        text = curate.render_report([], [], 0, 0, NOW, "/r.md",
+                                    {"min_age": 60, "keep_days": 180}, "skipped (no index)")
+        self.assertIn("Duplicate check skipped (no index), so no duplicates are proposed.", text)
+
+
+class TestTheDuplicateWritePath(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(PATH) as f:
+            cls.src = f.read()
+        cls.main = cls.src[cls.src.index("def main()"):]
+        with open(os.path.join(REPO, "scripts", "phase3_lifecycle.py")) as f:
+            cls.phase3 = f.read()
+
+    def test_retiring_names_the_replacement_and_sinks_importance_with_a_stash(self):
+        r = curate.RETIRE_AQL
+        self.assertIn("superseded_by: c.by", r)
+        self.assertIn("importance: 1", r)
+        prior = r[r.index("retired_prior:"):r.index("retired_batch:")]
+        for field in ("importance: p.importance", "importance_original: p.importance_original"):
+            self.assertIn(field, prior)
+
+    def test_an_edge_is_added_only_where_none_exists_and_carries_its_batch(self):
+        self.assertIn("FILTER DOCUMENT(CONCAT(\"pattern_supersedes/\", e._key)) == null",
+                      curate.EDGE_AQL)
+        self.assertIn("curation_batch: @batch", curate.EDGE_AQL)
+        self.assertIn("FILTER e.curation_batch == @batch", curate.UNEDGE_AQL)
+
+    def test_edges_are_built_only_for_duplicates_the_retire_actually_wrote(self):
+        self.assertIn('c["signal"] == "duplicate" and c["_key"] in done', self.main)
+        self.assertIn('"by": c.get("duplicate_of")', self.main)
+        self.assertLess(self.main.index("execute(RETIRE_AQL"), self.main.index("execute(EDGE_AQL"))
+
+    def test_a_missing_vector_index_skips_the_check_rather_than_failing_the_run(self):
+        body = self.src[self.src.index("def near_pairs"):self.src.index("def load(")]
+        self.assertIn("except AQLQueryExecuteError", body)
+
+    def test_phase3_no_longer_demotes_or_supersedes_anything(self):
+        code = self.phase3[self.phase3.index("def main()"):]
+        # The stale report still READS importance; nothing may write a memory.
+        for write in ('collection("shared_patterns")', "superseded_by", '"importance": 1',
+                      "UPDATE ", "INSERT ", ".insert(", ".update(", "APPROX_NEAR",
+                      "supersede_edge"):
+            with self.subTest(write=write):
+                self.assertNotIn(write, code)
 
 
 class TestCaptureQueues(unittest.TestCase):

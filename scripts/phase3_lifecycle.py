@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Phase 3 — memory lifecycle: supersede, TTL pruning, staleness report.
+"""Phase 3 — memory lifecycle: TTL pruning, staleness report.
 
-Three hygiene passes over shared memory:
+Hygiene passes over shared memory:
 
-  1. SUPERSEDE — find near-duplicate pattern pairs (cosine >= --sim, default 0.90).
-     The newer (by created_at) supersedes the older: create a pattern_supersedes
-     edge (new -> old) and DEMOTE the old pattern so it stops crowding results —
-     set superseded=true, superseded_by=<new key>, stash importance_original, and
-     set importance=1. This uses the EXISTING /pattern-search scoring (importance +
-     recency) to sink the old one; no server change / reload needed.
+  1. SUPERSEDE — no longer here. Until 2026-12-28 this pass demoted the older of
+     every near-duplicate pair (cosine >= 0.90) unattended, and maintain.py runs it
+     on a schedule, so a wrong pairing hid a memory nobody had looked at. Near-
+     duplicates are now PROPOSED in the curation report (scripts/curate.py, signal
+     "duplicate") and retired -- superseded_by, a pattern_supersedes edge,
+     importance 1 -- only when a reviewer ticks them, with a batch restore. This
+     pass only ensures the edge definition the curation apply writes to.
 
   2. TTL — ensure a TTL index on drift_alerts.closed_at so CLOSED alerts auto-expire
      after --ttl-days (default 90). Open alerts have no closed_at and never expire.
@@ -20,20 +21,14 @@ Three hygiene passes over shared memory:
 Idempotent. Usage:
     cd ~/code/arango-solutions-mcp-server
     poetry run python ~/code/arango-shared-memory/scripts/phase3_lifecycle.py [--dry-run] \
-        [--sim 0.90] [--ttl-days 90] [--stale-days 180]
+        [--ttl-days 90] [--stale-days 180]
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import sys
-
-# The quote scrubber lives with the hooks. This script does not vendor a second copy.
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                "..", "templates", ".claude", "hooks"))
-from secret_scrub import memory_quote  # noqa: E402
 
 SERVER_ID = "arangodb-memory-mcp"
 GRAPH, SUP = "memory_graph", "pattern_supersedes"
@@ -44,7 +39,6 @@ def _arg(flag, default):
     return float(sys.argv[sys.argv.index(flag) + 1]) if flag in sys.argv else default
 
 
-SIM = _arg("--sim", 0.90)
 TTL_DAYS = int(_arg("--ttl-days", 90))
 STALE_DAYS = int(_arg("--stale-days", 180))
 
@@ -66,31 +60,6 @@ def resolve(key, default=""):
     return os.environ.get(key) or _from_mcp_config(key) or default
 
 
-def ekey(a, b):
-    return re.sub(r"[^A-Za-z0-9_-]", "-", f"{a}__{b}")[:250]
-
-
-def _quote_text(doc):
-    if not isinstance(doc, dict):
-        return {}
-    return {
-        name: doc.get(name)
-        for name in ("solution_summary", "problem_description", "why", "how_to_apply")
-        if isinstance(doc.get(name), str)
-    }
-
-
-def supersede_edge(new_k, old_k, sim, newer_doc):
-    """The pattern_supersedes document: newer → older, with a scrubbed quote."""
-    return {
-        "_key": ekey(new_k, old_k),
-        "_from": f"shared_patterns/{new_k}",
-        "_to": f"shared_patterns/{old_k}",
-        "sim": round(float(sim), 4),
-        **memory_quote(_quote_text(newer_doc), new_k),
-    }
-
-
 def main() -> int:
     try:
         from arango import ArangoClient
@@ -101,12 +70,12 @@ def main() -> int:
         resolve("ARANGO_DEFAULT_DB_NAME", "memory"),
         username=resolve("ARANGO_ROOT_USERNAME", "root"),
         password=resolve("ARANGO_ROOT_PASSWORD", ""))
-    print(f"Phase 3 lifecycle — db='{db.name}' sim>={SIM} ttl={TTL_DAYS}d stale={STALE_DAYS}d"
+    print(f"Phase 3 lifecycle — db='{db.name}' ttl={TTL_DAYS}d stale={STALE_DAYS}d"
           f"{'  [DRY RUN]' if DRY_RUN else ''}")
 
-    # --- 1. SUPERSEDE near-duplicates ---
-    # The graph may not exist yet (phase2 never ran). Ensure it before touching
-    # edge definitions, so this pass self-heals instead of crashing.
+    # --- 1. SUPERSEDE: proposed by curate.py, applied only after review ---
+    # Ensure the edge definition the curation apply writes to. The graph may not
+    # exist yet (phase2 never ran), so this self-heals instead of crashing.
     if not db.has_graph(GRAPH):
         if DRY_RUN:
             print(f"  supersede: graph {GRAPH!r} absent — would create it")
@@ -118,36 +87,8 @@ def main() -> int:
         db.graph(GRAPH).create_edge_definition(
             edge_collection=SUP, from_vertex_collections=["shared_patterns"],
             to_vertex_collections=["shared_patterns"])
-    pats = list(db.aql.execute(
-        "FOR p IN shared_patterns FILTER p.embedding != null AND p.superseded != true "
-        "RETURN {k: p._key, e: p.embedding, created: p.created_at, imp: p.importance}"))
-    knn = ("FOR q IN shared_patterns LET s = APPROX_NEAR_COSINE(q.embedding, @vec) "
-           "SORT s DESC LIMIT 4 RETURN {k: q._key, s: s, created: q.created_at}")
-    seen, sup_edges = set(), 0
-    for p in pats:
-        for nb in db.aql.execute(knn, bind_vars={"vec": p["e"]}):
-            if nb["k"] == p["k"] or nb["s"] < SIM:
-                continue
-            pair = tuple(sorted([p["k"], nb["k"]]))
-            if pair in seen:
-                continue
-            seen.add(pair)
-            # newer (larger created_at) supersedes older
-            new_k, old_k = (p["k"], nb["k"]) if (p["created"] or "") >= (nb["created"] or "") else (nb["k"], p["k"])
-            print(f"    supersede: {new_k} -> {old_k} (sim {nb['s']:.3f})")
-            if DRY_RUN:
-                continue
-            newer = db.collection("shared_patterns").get(new_k) or {}
-            db.collection(SUP).insert(
-                supersede_edge(new_k, old_k, nb["s"], newer), overwrite=True)
-            old = db.collection("shared_patterns").get(old_k)
-            db.collection("shared_patterns").update({
-                "_key": old_k, "superseded": True, "superseded_by": new_k,
-                "importance_original": old.get("importance_original", old.get("importance", 5)),
-                "importance": 1})
-            sup_edges += 1
-    print(f"  supersede: {sup_edges} pair(s) demoted"
-          + ("" if sup_edges or DRY_RUN else " — no near-duplicates found"))
+    print("  supersede: near-duplicates are proposed in the curation report "
+          "(curate.py) and retired only when ticked")
 
     # --- 2. TTL index on closed drift_alerts ---
     coll = db.collection("drift_alerts")

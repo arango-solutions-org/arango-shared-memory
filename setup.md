@@ -209,7 +209,7 @@ every bootstrapped project can reach shared memory with no per-project MCP wirin
 1. Put `OPENAI_API_KEY` + `EMBEDDING_MODEL` in the MCP env (STEP 3) and reload.
 2. Save at least one pattern (`/pattern-save`).
 3. `poetry run python .../phase1b_setup.py` (embeddings + vector index) then `.../phase2_setup.py`
-   (graph edges). `phase2b_extract.py` (gpt-4o LLM edges) and `phase3_lifecycle.py` (supersede/TTL) are
+   (graph edges). `phase2b_extract.py` (gpt-4o LLM edges) and `phase3_lifecycle.py` (TTL/stale) are
    periodic maintenance, not required for daily use.
 
 ## Maintenance & migration (admin)
@@ -227,8 +227,8 @@ poetry run python ~/code/arango-shared-memory/scripts/migrate.py            # ap
 
 **Periodic maintenance** — `scripts/maintain.py` runs every upkeep pass in the right order:
 embedding backfill (incl. `embedding_pending` re-embeds after edits) → graph rebuild → edge-weight
-recompute (folds co-application into ranking) → patch/observation provenance → supersede/TTL/stale
-→ health check. `--with-llm` adds the gpt-4o edge-extraction pass (costs money); `--dry-run`
+recompute (folds co-application into ranking) → patch/observation provenance → TTL/stale → curation
+report → health check. `--with-llm` adds the gpt-4o edge-extraction pass (costs money); `--dry-run`
 previews. Schedule it once so it runs without attention:
 ```bash
 scripts/install_maintenance_schedule.sh                 # weekly launchd job (macOS), 03:00 Sunday
@@ -240,17 +240,21 @@ On non-macOS it prints the crontab line to add. Log: `~/.arango-shared-memory/ma
 **Curation** — every maintenance run also writes `~/.arango-shared-memory/curation/<date>.md`:
 memories proposed for retirement, and the capture queues waiting in `~/code/*` checkouts. A memory
 is proposed when it is *failing* (recorded failed at least as often as worked), *passed over*
-(60+ days old, returned by 5+ searches, never applied) or *unreachable* (90+ days old, never
-returned by any search). Younger never-applied memories are counted but not judged. Nothing changes
-until you act:
+(60+ days old, returned by 5+ searches, never applied), *unreachable* (90+ days old, never
+returned by any search) or a *duplicate* (the older of two memories at cosine ≥ 0.90; `--sim`
+changes it). Younger never-applied memories are counted but not judged. Near-duplicates used to be
+demoted automatically by `phase3_lifecycle.py`; they are now only proposed. Nothing changes until
+you act:
 ```bash
 cd ~/code/arango-solutions-mcp-server
 .venv/bin/python ~/code/arango-shared-memory/scripts/curate.py --apply <report.md>        # dry run
 .venv/bin/python ~/code/arango-shared-memory/scripts/curate.py --apply <report.md> --yes
 .venv/bin/python ~/code/arango-shared-memory/scripts/curate.py --restore <batch> --yes    # undo
 ```
-Applying a report is the review: ticked lines are retired (bi-temporally closed, not deleted) and
-unticked lines are recorded as kept, so they are not proposed again for 180 days.
+Applying a report is the review: ticked lines are retired (bi-temporally closed, importance 1, not
+deleted; a duplicate also gets `superseded_by` and a `pattern_supersedes` edge from its newer copy)
+and unticked lines are recorded as kept, so they are not proposed again for 180 days. A restore
+puts the fields back and removes the batch's edges.
 
 **Retrieval evaluation (the golden set)** — ranking quality is measured, never assumed. The golden
 set lives in `eval/golden_queries.json` (developer-phrased queries → the pattern key(s) that should
