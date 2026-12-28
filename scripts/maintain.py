@@ -10,6 +10,8 @@ Sequence (each step is idempotent; the whole run is safe to repeat):
   4. patch/observation provenance
                             patch_from_project + observation_from_project edges,
                             auto-creating registry nodes so nothing is orphaned
+  4b. pattern counts        project_registry.patterns_contributed = the memories the
+                            project has stored (inline AQL; nothing increments it)
   5. phase3_lifecycle.py    TTL / stale report (supersede edge definition only)
   5b. curate.py             write the curation report (retirement candidates by
                             exposure, near-duplicates, capture-queue backlog).
@@ -170,6 +172,39 @@ def patch_obs_provenance(db) -> None:
         print(f"  {edge}: {n} provenance edge(s)")
 
 
+def pattern_counts(db) -> None:
+    """Set patterns_contributed to the number of memories each project has stored.
+
+    Superseded and retired memories count: the field says what a project
+    contributed, not what is still live. It used to be incremented by the agent
+    after each save, a step skipped often enough that 19 of 29 projects read low.
+    """
+    print(f"\n{'=' * 64}\n▶ pattern counts (inline)\n{'=' * 64}")
+    for coll in ("shared_patterns", "project_registry"):
+        if not db.has_collection(coll):
+            print(f"  {coll} absent — run scripts/migrate.py; skipped")
+            return
+    q = """
+    LET counts = MERGE(
+      FOR p IN shared_patterns
+        FILTER p.project_id != null
+        COLLECT pid = p.project_id WITH COUNT INTO n
+        RETURN { [pid]: n }
+    )
+    FOR r IN project_registry
+      LET n = counts[r._key] == null ? 0 : counts[r._key]
+      FILTER r.patterns_contributed != n
+      SORT r._key
+    """
+    if not DRY_RUN:
+        q += "  UPDATE r WITH { patterns_contributed: n } IN project_registry\n"
+    q += "      RETURN { project: r._key, was: r.patterns_contributed, now: n }"
+    rows = list(db.aql.execute(q))
+    for row in rows:
+        print(f"  {row['project']}: {row['was']} -> {row['now']}")
+    print(f"  {'would correct' if DRY_RUN else 'corrected'} {len(rows)} project(s)")
+
+
 def main() -> int:
     try:
         from arango import ArangoClient  # noqa: F401
@@ -196,6 +231,7 @@ def main() -> int:
     try:
         edge_weights(db)
         patch_obs_provenance(db)
+        pattern_counts(db)
     except Exception as exc:  # noqa: BLE001 - a failed inline pass must not hide the rest
         sys.stderr.write(f"inline pass failed: {exc}\n")
         failed.append("inline-passes")

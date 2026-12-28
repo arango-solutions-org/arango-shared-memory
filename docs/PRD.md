@@ -77,8 +77,9 @@ Status legend used by audits: IMPLEMENTED / PARTIAL / MISSING / TEST-ONLY / SKIP
   display order. When a printed-size cap binds, shorten the protocol sentence before
   dropping any line, then drop the lowest priority first: top-ranked memories (lowest
   ranked first), then feedback memories, then alerts, then the staleness line. The
-  open-gap count and the last sync time are never dropped. Other memory types stay
-  eligible for the top-ranked slots (REQ-013).
+  open-gap count and the last sync time are never dropped. The count is every open gap,
+  not the number listed, and a list that leaves gaps out says how many ("+6 more"). Other
+  memory types stay eligible for the top-ranked slots (REQ-013).
 - **REQ-031** The recall hook MUST fail open: if ArangoDB is unreachable or credentials
   are absent, it exits silently within its timeout and the session starts normally.
 - **REQ-032** The recall hook MUST detect PRD staleness: if the hash of the project's
@@ -210,8 +211,10 @@ Status legend used by audits: IMPLEMENTED / PARTIAL / MISSING / TEST-ONLY / SKIP
   deletes.
 - **REQ-081** A single maintenance entry point (`scripts/maintain.py`) MUST run all
   periodic passes in order (embedding backfill, graph rebuild, edge-weight recompute,
-  provenance for patches/observations, lifecycle, health check) with `--dry-run`
-  support; LLM-cost passes run only with `--with-llm`.
+  provenance for patches/observations, pattern counts, lifecycle, health check) with
+  `--dry-run` support; LLM-cost passes run only with `--with-llm`. The pattern-count pass
+  sets `project_registry.patterns_contributed` to the number of memories the project has
+  stored, superseded ones included; no client increments it.
 - **REQ-082** Maintenance MUST be schedulable without human attention: an installer
   registers a periodic scheduled job (launchd on macOS; a printed cron line elsewhere)
   and can uninstall it.
