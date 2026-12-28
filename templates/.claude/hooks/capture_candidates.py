@@ -12,7 +12,8 @@ transcript for two cheap, high-signal moments and queues them as CANDIDATES —
     (candidate `feedback` memories — the guidance should outlive this session).
 
 Candidates are NOT saved to shared memory (a dumb hook must not write junk into
-a curated corpus). They are queued to .pattern-capture-queue/<session>.json;
+a curated corpus). They are queued to .pattern-capture-queue/<session>.json at the
+root of the session's project (hook_paths.capture_queue_dir), wherever the shell is;
 the next session's digest surfaces the queue and /pattern-save reviews it with
 actual judgment — save the real lessons, delete the noise.
 
@@ -45,10 +46,9 @@ import time
 # The sibling lives beside this file; add its directory for importers that load it by path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from capture_git import mine_repo  # noqa: E402
-from hook_paths import ensure_private_dir  # noqa: E402
+from hook_paths import capture_queue_dir, ensure_private_dir, working_tree_root  # noqa: E402
 from secret_scrub import scrub  # noqa: E402
 
-QUEUE_DIR = ".pattern-capture-queue"
 MIN_TOOL_CALLS = 5      # skip trivial sessions
 MAX_CANDIDATES = 8
 SNIPPET = 280           # max chars of evidence kept per candidate
@@ -551,7 +551,8 @@ def triaged(queue_file, ledger_file):
 def queued_elsewhere(ledger_file):
     """Fingerprints any OTHER session in this project has already queued."""
     seen = set()
-    for path in glob.glob(os.path.join(glob.escape(QUEUE_DIR), ".seen-*")):
+    queue = os.path.dirname(ledger_file)
+    for path in glob.glob(os.path.join(glob.escape(queue), ".seen-*")):
         if os.path.basename(path) != os.path.basename(ledger_file):
             seen.update(_read_json(path, {}).get("queued", []))
     return seen
@@ -563,8 +564,9 @@ def _queue_transcript(payload):
         return
     session = payload.get("session_id") or os.path.splitext(os.path.basename(transcript))[0]
     session = re.sub(r"[^A-Za-z0-9_-]", "-", str(session))[:80]
-    queue_file = os.path.join(QUEUE_DIR, f"{session}.json")
-    ledger_file = os.path.join(QUEUE_DIR, f".seen-{session}")
+    queue = capture_queue_dir()
+    queue_file = os.path.join(queue, f"{session}.json")
+    ledger_file = os.path.join(queue, f".seen-{session}")
 
     candidates, tool_calls = _mine_all(transcript)
     done = triaged(queue_file, ledger_file) | queued_elsewhere(ledger_file)
@@ -578,7 +580,7 @@ def _queue_transcript(payload):
             pass
         return
 
-    ensure_private_dir(QUEUE_DIR)
+    ensure_private_dir(queue)
     with open(queue_file, "w", encoding="utf-8") as fh:
         json.dump({"session_id": session,
                    "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -602,7 +604,9 @@ def main() -> int:
     except Exception:  # noqa: BLE001 — the git queue still runs
         pass
     try:
-        mine_repo()
+        # Commits belong to the working tree the cwd is in, not to the session. From a
+        # subdirectory a second stamp would read as a first run, which queues nothing.
+        mine_repo(working_tree_root())
     except Exception:  # noqa: BLE001 — fail open, and never block the transcript queue
         pass
     return 0
