@@ -35,7 +35,29 @@ except Exception:
     print("0")' 2>/dev/null || echo 0)
 [ "$STOP_ACTIVE" = "1" ] && exit 0
 
+# The queue directory, resolved the way the WRITERS resolve it, or this gate counts
+# a different directory than the hooks fill. A bare `.prd-drift-queue` resolves against
+# the cwd: markers written while the shell sat in a subdirectory landed there and were
+# never counted here (three went unseen for five months in agentic-graph-analytics).
+# Falls back to the old relative path if drift_queue cannot be imported (an old install),
+# which degrades to the previous behaviour rather than failing. HOOK_DIR comes in as
+# argv[1] for the same reason it does below: __file__ does not exist under `python3 -c`.
+QUEUE=$(python3 -c '
+import os, sys
+sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 and sys.argv[1]
+                else os.path.join(".claude", "hooks"))
+try:
+    from drift_queue import queue_dir
+    print(queue_dir())
+except Exception:
+    print(".prd-drift-queue")' "$HOOK_DIR" 2>/dev/null || echo ".prd-drift-queue")
+[ -n "$QUEUE" ] || QUEUE=".prd-drift-queue"
+# Absolute when resolved, so its parent is the working-tree root whose bypass file
+# covers this tree; "." when the fallback was taken, which the -f test simply misses.
+QUEUE_ROOT=$(dirname -- "$QUEUE")
+
 if [ -f .no-drift-gate ] || { [ -n "$ROOT" ] && [ -f "$ROOT/.no-drift-gate" ]; } \
+   || { [ -n "$QUEUE_ROOT" ] && [ -f "$QUEUE_ROOT/.no-drift-gate" ]; } \
    || { [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -f "$CLAUDE_PROJECT_DIR/.no-drift-gate" ]; }; then
   COUNT=0
 else
@@ -50,13 +72,13 @@ else
   # would silence both, and a hook that hides its own crashes is what caused
   # three multi-day outages here.
   python3 "$HOOK_DIR/reconcile_drift_queue.py" >&2 || true
-  COUNT=$(ls .prd-drift-queue 2>/dev/null | wc -l | tr -d ' ')
+  COUNT=$(ls "$QUEUE" 2>/dev/null | wc -l | tr -d ' ')
 fi
 case "$COUNT" in ''|*[!0-9]*) exit 0;; esac
 
 # `grep -c` prints 0 AND exits 1 on no match; the old `|| echo 0` appended a second
 # "0" (the "(including 0\n0 PRD edit(s))" glitch). tr yields a single clean integer.
-PRD_COUNT=$(ls .prd-drift-queue 2>/dev/null | grep -c '^prd_' | tr -d ' \n')
+PRD_COUNT=$(ls "$QUEUE" 2>/dev/null | grep -c '^prd_' | tr -d ' \n')
 
 # Emits "<pending> <session-id> <comma-joined pending keys>" so the block message can
 # name the exact command that resolves it. Fails open to "0 - -" like everything else.

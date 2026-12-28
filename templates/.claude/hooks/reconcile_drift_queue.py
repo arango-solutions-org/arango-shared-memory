@@ -58,6 +58,7 @@ with a non-zero exit instead of hiding it.
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -65,10 +66,24 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from drift_queue import classify, enqueue, prd_file_from_claude_md  # noqa: E402
-from hook_paths import ensure_private_dir  # noqa: E402
+from drift_queue import (QUEUE_NAME, classify, enqueue,  # noqa: E402
+                         prd_file_from_claude_md, queue_dir)
+from hook_paths import ensure_private_dir, working_tree_root  # noqa: E402
 
-QUEUE_DIR = ".prd-drift-queue"
+
+@functools.lru_cache(maxsize=1)
+def root():
+    """The working tree this reconciler reads, resolved once.
+
+    Every git call below runs here and every path it returns is read relative to
+    here, so the reconciler reads the same tree wherever the shell happens to be.
+    Addressing them relative to the cwd meant that from a subdirectory the paths
+    `git diff-tree` reports -- always relative to the working-tree root -- failed
+    their os.path.exists() check and were skipped in silence.
+    """
+    return working_tree_root()
+
+
 #: The main checkout's bypass also covers its worktrees: .no-drift-gate is gitignored,
 #: so a worktree never has its own copy. A copied install lives in
 #: <checkout>/.claude/hooks, so two levels up is that checkout. Under a plugin install
@@ -81,15 +96,23 @@ INSTALLED_BYPASS = os.path.join(
 def bypassed() -> bool:
     """True when a .no-drift-gate file covers this session's project.
 
-    The cwd, the checkout a copied install lives in, and CLAUDE_PROJECT_DIR -- the last
-    is the only one that names the project when these scripts ship in a plugin.
+    The cwd, the root of the working tree the cwd is in, the checkout a copied
+    install lives in, and CLAUDE_PROJECT_DIR -- the last is the only one that names
+    the project when these scripts ship in a plugin. The working-tree root is what
+    lets the bypass work from a subdirectory, where the bare `.no-drift-gate` test
+    misses a file sitting at the top of the checkout.
     """
-    candidates = [".no-drift-gate", INSTALLED_BYPASS]
+    candidates = [".no-drift-gate", os.path.join(working_tree_root(),
+                                                 ".no-drift-gate"), INSTALLED_BYPASS]
     project = os.environ.get("CLAUDE_PROJECT_DIR")
     if project:
         candidates.append(os.path.join(project, ".no-drift-gate"))
     return any(os.path.exists(path) for path in candidates)
-STAMP = os.path.join(QUEUE_DIR, ".last-sync")
+
+
+def stamp_path():
+    """``<queue dir>/.last-sync`` -- the stamp lives with the markers it belongs to."""
+    return os.path.join(queue_dir(), ".last-sync")
 
 #: Staging a large untracked tree into a scratch index can take longer than the
 #: 5 s default; on timeout the snapshot is None and the scan falls back (safe side).
@@ -97,10 +120,14 @@ SNAPSHOT_TIMEOUT = 30
 
 
 def _git(*args, timeout=5, env=None):
-    """Run a git command, returning stdout or None. Never raises."""
+    """Run a git command in the working-tree root, returning stdout or None.
+
+    Never raises. Pinning cwd keeps the snapshot, the diff and the paths it yields
+    all describing one tree no matter where the session's shell has moved to.
+    """
     try:
         out = subprocess.run(("git",) + args, capture_output=True, text=True,
-                             timeout=timeout, check=False, env=env)
+                             timeout=timeout, check=False, env=env, cwd=root())
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout if out.returncode == 0 else None
@@ -146,7 +173,7 @@ def snapshot_tree():
         if _git("add", "-A", "--", ":/", timeout=SNAPSHOT_TIMEOUT, env=env) is None:
             return None
         if _git("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--",
-                f":(top){QUEUE_DIR}", timeout=SNAPSHOT_TIMEOUT, env=env) is None:
+                f":(top){QUEUE_NAME}", timeout=SNAPSHOT_TIMEOUT, env=env) is None:
             return None
         tree = _git("write-tree", timeout=SNAPSHOT_TIMEOUT, env=env)
         if tree is None:
@@ -162,7 +189,7 @@ def snapshot_tree():
 def _stamp_ref():
     """First token of the stamp file, or None."""
     try:
-        with open(STAMP, encoding="utf-8") as fh:
+        with open(stamp_path(), encoding="utf-8") as fh:
             ref = fh.read().split()[0].strip()
     except (OSError, IndexError):
         return None
@@ -245,10 +272,11 @@ def mark_synced() -> int:
     statically is exactly what agent command-safety checks refuse, which made the
     skill's own clear step unrunnable in those environments.
     """
-    ensure_private_dir(QUEUE_DIR)
+    queue = queue_dir()
+    ensure_private_dir(queue)
     cleared = 0
-    for name in sorted(os.listdir(QUEUE_DIR)):
-        path = os.path.join(QUEUE_DIR, name)
+    for name in sorted(os.listdir(queue)):
+        path = os.path.join(queue, name)
         if name.startswith(".") or os.path.islink(path) or not os.path.isfile(path):
             continue
         os.remove(path)
@@ -267,7 +295,7 @@ def mark_synced() -> int:
         print(f"[PRD-SYNC] Cleared {cleared} marker(s); NOT stamped — not a git repo "
               "or git unavailable, so the reconciler cannot run here anyway.")
         return 0
-    with open(STAMP, "w", encoding="utf-8") as fh:
+    with open(stamp_path(), "w", encoding="utf-8") as fh:
         fh.write(stamp)
     print(f"[PRD-SYNC] Cleared {cleared} marker(s); stamped {what}.")
     return 0
@@ -280,7 +308,8 @@ def main() -> int:
     prd = prd_file_from_claude_md()
     queued = []
     for path in sorted(changed_paths()):
-        if not os.path.exists(path):
+        # git reports paths relative to the working-tree root, not to the cwd.
+        if not os.path.exists(os.path.join(root(), path)):
             continue                      # deleted, or a path git reports we can't see
         kind = classify(path, prd=prd)
         if kind is None:

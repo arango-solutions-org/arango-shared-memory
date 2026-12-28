@@ -460,7 +460,9 @@ failed, and the gate will keep firing. Do not fall back to `rm` — see below. T
 directory sits beside this skill's directory in both installs (`.claude/skills` and
 `.claude/hooks`; the plugin's `skills/` and `hooks/`), hence the `../..`. Run it from
 the checkout being audited, as in Phase 2.5: the queue and the stamp belong to that
-checkout, the script to wherever the skill was installed.
+checkout, the script to wherever the skill was installed. Any directory *inside* that
+checkout will do — the queue is anchored to the working-tree root, not to the cwd, so a
+subdirectory no longer gets a private queue of its own that nothing ever reads.
 
 The stamp records **the working tree this audit read** — a git *tree* of every tracked,
 modified and untracked file (`.gitignore` honoured), built in a scratch index so the real
