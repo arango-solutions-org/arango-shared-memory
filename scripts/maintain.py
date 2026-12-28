@@ -11,6 +11,9 @@ Sequence (each step is idempotent; the whole run is safe to repeat):
                             patch_from_project + observation_from_project edges,
                             auto-creating registry nodes so nothing is orphaned
   5. phase3_lifecycle.py    supersede near-duplicates / TTL / stale report
+  5b. curate.py             write the curation report (retirement candidates by
+                            exposure, capture-queue backlog). Report only: it
+                            retires nothing until a human ticks it and runs --apply
   6. phase2b_extract.py     LLM-extracted edges — ONLY with --with-llm (costs money)
   7. verify.py              health + adoption scorecard (skip with --skip-verify)
 
@@ -198,6 +201,10 @@ def main() -> int:
 
     if run("phase3_lifecycle.py", *passthru) != 0:
         failed.append("phase3_lifecycle.py")
+
+    # Read-only apart from the report file it writes, so it runs in a dry run too.
+    if run("curate.py") != 0:
+        failed.append("curate.py")
 
     if WITH_LLM:
         if run("phase2b_extract.py", *passthru) != 0:

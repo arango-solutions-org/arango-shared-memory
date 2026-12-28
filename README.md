@@ -186,6 +186,10 @@ poetry run python ~/code/arango-shared-memory/scripts/install.py
   backfill, graph rebuild, edge weights, lifecycle, health check). Schedule it once with
   `scripts/install_maintenance_schedule.sh` (weekly launchd job on macOS; prints the cron line
   elsewhere).
+- **Curation:** each maintenance run writes a report of memories to consider retiring, judged by
+  exposure (returned by searches but never applied, never returned at all, or failing when
+  applied), plus the capture queues waiting in local checkouts. It changes nothing: tick lines in
+  the report and run `scripts/curate.py --apply <report> --yes`. Retiring is reversible per batch.
 - **Provision teammates:** `scripts/add_teammate.py <username>` creates a least-privilege user (rw on
   `memory` only) and prints creds to hand out; `--revoke` offboards. See setup.md "Shared deployment."
 - **Going local → shared** is a config change, not a code change (env `ARANGO_HOSTS` + real creds/TLS +
@@ -214,6 +218,7 @@ scripts/
   phase2_setup.py              Graph: similarity + provenance edges
   phase2b_extract.py           LLM-extracted edges (gpt-4o; periodic)
   phase3_lifecycle.py          Supersede / TTL / staleness (periodic)
+  curate.py                    Curation report; retires only ticked memories (--apply, --restore)
   eval_retrieval.py            Golden-set retrieval eval: recall@k / MRR per mode (bm25,
                                hybrid, hybrid+graph); history in eval_runs. Run after any
                                ranking change — the AQL mirrors the server's

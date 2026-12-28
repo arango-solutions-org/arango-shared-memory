@@ -237,6 +237,21 @@ scripts/install_maintenance_schedule.sh --uninstall
 ```
 On non-macOS it prints the crontab line to add. Log: `~/.arango-shared-memory/maintain.log`.
 
+**Curation** — every maintenance run also writes `~/.arango-shared-memory/curation/<date>.md`:
+memories proposed for retirement, and the capture queues waiting in `~/code/*` checkouts. A memory
+is proposed when it is *failing* (recorded failed at least as often as worked), *passed over*
+(60+ days old, returned by 5+ searches, never applied) or *unreachable* (90+ days old, never
+returned by any search). Younger never-applied memories are counted but not judged. Nothing changes
+until you act:
+```bash
+cd ~/code/arango-solutions-mcp-server
+.venv/bin/python ~/code/arango-shared-memory/scripts/curate.py --apply <report.md>        # dry run
+.venv/bin/python ~/code/arango-shared-memory/scripts/curate.py --apply <report.md> --yes
+.venv/bin/python ~/code/arango-shared-memory/scripts/curate.py --restore <batch> --yes    # undo
+```
+Applying a report is the review: ticked lines are retired (bi-temporally closed, not deleted) and
+unticked lines are recorded as kept, so they are not proposed again for 180 days.
+
 **Retrieval evaluation (the golden set)** — ranking quality is measured, never assumed. The golden
 set lives in `eval/golden_queries.json` (developer-phrased queries → the pattern key(s) that should
 surface, tagged `paraphrase` / `keyword` / `cross-project`); `scripts/eval_retrieval.py` syncs it
