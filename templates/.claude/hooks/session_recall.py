@@ -28,7 +28,7 @@ import urllib.request
 
 # The sibling lives beside this file; add its directory for importers that load it by path.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from hook_paths import agent_doc_paths  # noqa: E402
+from hook_paths import agent_doc_paths, capture_queue_dir  # noqa: E402
 
 SERVER_ID = "arangodb-memory-mcp"
 TIMEOUT = 4  # seconds per HTTP call; the whole hook budget is ~10s
@@ -226,19 +226,20 @@ def capture_queue_notice():
     sessions). Printed BEFORE any network call so the nudge survives an
     unreachable database — reviewing candidates needs no connectivity."""
     try:
-        files = [f for f in os.listdir(".pattern-capture-queue") if f.endswith(".json")]
+        queue = capture_queue_dir()
+        files = [f for f in os.listdir(queue) if f.endswith(".json")]
         if not files:
             return
         n = 0
         for f in files:
             try:
-                with open(os.path.join(".pattern-capture-queue", f), encoding="utf-8") as fh:
+                with open(os.path.join(queue, f), encoding="utf-8") as fh:
                     n += len(json.load(fh).get("candidates", []))
             except Exception:  # noqa: BLE001
                 n += 1  # unreadable file still deserves review
         print(f"[SHARED-MEMORY] {n} candidate memorie(s) mined from {len(files)} earlier "
               f"session(s) await review — run /pattern-save to triage "
-              f"(.pattern-capture-queue/; save the real lessons, delete the noise).")
+              f"({queue}/; save the real lessons, delete the noise).")
     except OSError:
         pass
 

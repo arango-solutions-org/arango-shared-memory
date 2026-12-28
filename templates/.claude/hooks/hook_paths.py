@@ -66,8 +66,9 @@ def project_root():
     return main_checkout() or os.getcwd()
 
 
-def working_tree_root():
-    """Root of the working tree the cwd is in, or the project root outside git.
+def working_tree_root(start=None):
+    """Root of the working tree ``start`` (default: the cwd) is in, or the project
+    root outside git.
 
     Drift state describes the CONTENT of one working tree, so it is anchored here
     rather than to project_root(): the stamp records a tree snapshot, and a stamp
@@ -82,7 +83,7 @@ def working_tree_root():
     the Stop gate, reading the project root, never counted them.
     """
     try:
-        out = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start,
                              capture_output=True, text=True, timeout=5, check=False,
                              stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
@@ -91,6 +92,21 @@ def working_tree_root():
         return project_root()
     top = out.stdout.strip()
     return top or project_root()
+
+
+def capture_queue_dir():
+    """``.pattern-capture-queue`` for this session: where the Stop hook writes mined
+    candidates and the SessionStart digest looks for them.
+
+    The working-tree root, like the drift queue, but of the SESSION's project rather
+    than of the cwd. Candidates come from the session transcript, so a session that
+    visits another repository must not file them there, and one that visits a worktree
+    must not queue them a second time. Without CLAUDE_PROJECT_DIR the cwd is all
+    there is to go on.
+    """
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    start = project if project and os.path.isdir(project) else None
+    return os.path.join(working_tree_root(start), ".pattern-capture-queue")
 
 
 def state_dir(kind=".claude"):

@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, "templates", ".claude", "hooks")
@@ -250,6 +251,13 @@ class TestGitShadowQueue(unittest.TestCase):
 
 
 class TestTheDigestIgnoresTheGitQueue(unittest.TestCase):
+    def setUp(self):
+        # The queue follows CLAUDE_PROJECT_DIR: inherited, it would be the real project's.
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)
+
     def test_only_the_transcript_queue_is_counted(self):
         recall = _load("session_recall")
         with tempfile.TemporaryDirectory() as cwd:

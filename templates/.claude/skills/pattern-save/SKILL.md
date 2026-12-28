@@ -21,13 +21,15 @@ Only save verified successes — never save speculative solutions.
 
 If `.pattern-capture-queue/` contains `*.json` files, the Stop hook mined candidate memories
 from earlier sessions (resolved command failures, user corrections). Before saving anything new,
-triage them — this is where LLM judgment enters; the hook deliberately has none:
+triage them — this is where LLM judgment enters; the hook deliberately has none.
+The queue is at the root of the session's project, not in whatever directory the shell is in;
+the session digest prints its full path:
 
 1. Read each queue file. For every candidate decide: **save** (a real, reusable lesson —
    continue with the normal flow below; corrections usually become `feedback` memories with
    why + how_to_apply, and personal ones go to your own memory per Phase 0), or **discard** (session-specific noise, transient env issues, or
    something shared memory already has — check with /pattern-search first).
-2. Delete each queue file once its candidates are dispatched (`rm .pattern-capture-queue/<f>.json`).
+2. Delete each queue file once its candidates are dispatched (`rm <queue path>/<f>.json`).
    Never leave triaged files behind; the SessionStart digest nags about them until gone.
 3. Quality bar is unchanged: only verified, reusable lessons get saved. An empty triage
    (all discarded) is a perfectly good outcome.

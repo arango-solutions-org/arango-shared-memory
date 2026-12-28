@@ -755,8 +755,10 @@ class TestCaptureTriageSticks(unittest.TestCase):
                          "is_error": not ok}]}}) + "\n")
 
     def stop(self, session="sess-1"):
+        # The queue follows CLAUDE_PROJECT_DIR: inherited, it would be the real project's.
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
         subprocess.run([sys.executable, os.path.join(HOOKS, "capture_candidates.py")],
-                       cwd=self.cwd, input=json.dumps(
+                       cwd=self.cwd, env=env, input=json.dumps(
                            {"transcript_path": self.transcript, "session_id": session}),
                        text=True, capture_output=True, timeout=30, check=True)
 
