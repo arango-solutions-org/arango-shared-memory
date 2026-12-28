@@ -64,8 +64,10 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 
 # A path needs an extension; a bare continuation must follow whitespace or
 # punctuation so that ISO times (15:30:00) and "file.py:12" itself never match it.
+# One leading dot is part of the path (.github/workflows/ci.yml), but the
+# dots of a relative prefix or an ellipsis are not: "../src/a.py" is src/a.py.
 _CITATION = re.compile(
-    r"(?P<path>[A-Za-z0-9_][\w./-]*\.[A-Za-z][A-Za-z0-9]*):(?P<start>\d+)(?:-(?P<end>\d+))?"
+    r"(?P<path>(?:(?<![\w./-])\.)?[A-Za-z0-9_][\w./-]*\.[A-Za-z][A-Za-z0-9]*):(?P<start>\d+)(?:-(?P<end>\d+))?"
     r"|(?:(?<=[\s(,;])|^):(?P<bstart>\d+)(?:-(?P<bend>\d+))?")
 _PAREN = re.compile(r"\s*\(([^)]*)")
 _BACKTICK = re.compile(r"`([^`]+)`")

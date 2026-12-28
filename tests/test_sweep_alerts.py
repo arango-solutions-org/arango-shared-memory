@@ -101,6 +101,17 @@ class TestParseCitations(unittest.TestCase):
         self.assertEqual(sw.parse_citations(":12 then src/a.py:3"),
                          [("src/a.py", 3, 3, None)])
 
+    def test_a_leading_dot_is_part_of_the_path(self):
+        self.assertEqual(sw.parse_citations(".github/workflows/ci.yml:8 (`run`); :12 (.claude/a.py:3-4)"),
+                         [(".github/workflows/ci.yml", 8, 8, "run"),
+                          (".github/workflows/ci.yml", 12, 12, None),
+                          (".claude/a.py", 3, 4, None)])
+
+    def test_a_relative_prefix_or_an_ellipsis_is_not(self):
+        for text, path in (("./src/a.py:2", "src/a.py"), ("../src/a.py:2", "src/a.py"),
+                           ("see ...a.py:2", "a.py")):
+            self.assertEqual(sw.parse_citations(text)[0][:2], (path, 2), text)
+
     def test_times_and_versions_are_not_citations(self):
         self.assertEqual(sw.parse_citations("re-cited 2026-12-26T15:30:00Z at v0.8:2"), [])
 
@@ -126,7 +137,24 @@ class TestStageOne(SweepCase):
         self.assertEqual(r["status"], "clean")
 
 
+    def test_a_citation_under_a_dot_directory_is_found(self):
+        # Its dot was dropped, so an alert citing CI always needed a look (#42).
+        self.repo.write(".github/workflows/ci.yml", BODY)
+        stamp = self.repo.commit()
+        r = self.sweep(".github/workflows/ci.yml:20 (target_function)", commit=stamp)
+        self.assertEqual(self.verdicts(r), ["unchanged"])
+        self.assertEqual(r["status"], "clean")
+
+
 class TestStageTwo(SweepCase):
+    def test_a_displaced_line_under_a_dot_directory_is_remapped(self):
+        self.repo.write(".github/workflows/ci.yml", BODY)
+        stamp = self.repo.commit()
+        self.repo.write(".github/workflows/ci.yml", ["new"] + BODY)
+        r = self.sweep(".github/workflows/ci.yml:20 (target_function)", commit=stamp)
+        self.assertEqual(r["status"], "remap")
+        self.assertEqual(r["suggested_evidence"], ".github/workflows/ci.yml:21 (target_function)")
+
     def test_an_edit_below_the_line_leaves_it_intact(self):
         self.repo.write("src/mod.py", BODY + ["appended"])
         self.repo.commit()
