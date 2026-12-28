@@ -57,26 +57,29 @@ TOP_HEADER = "  Top relevant memories (details: /pattern-search <problem>):"
 
 
 def compose_digest(header, gap_prefix, alert_ids, staleness, feedback_lines,
-                   top_lines, cap=DIGEST_CHAR_CAP, gap_suffix=""):
+                   top_lines, cap=DIGEST_CHAR_CAP, gap_suffix="", total_gaps=None):
     """Render the digest, dropping the lowest-priority lines once ``cap`` binds.
 
     Keep order (REQ-030): the staleness line, then alert ids, then feedback,
     then top-ranked memories. The protocol sentence shortens before any of
     those are dropped. The gap line is ``gap_prefix`` (the open-gap count),
     then the alert ids, then ``gap_suffix`` (the last sync time); the prefix
-    and suffix always stay. Returns ``(text, kept_top)`` where ``kept_top``
-    is how many top-ranked lines survived, so the recall log records what the
-    session actually saw.
+    and suffix always stay. ``total_gaps`` is how many gaps are open when that
+    is more than the ids passed in; ids left out for any reason are counted as
+    "+N more". Returns ``(text, kept_top)`` where ``kept_top`` is how many
+    top-ranked lines survived, so the recall log records what the session
+    actually saw.
     """
     original_alerts = list(alert_ids)
+    total = max(total_gaps or 0, len(original_alerts))
 
     def render(protocol, alerts, feedback, top, stale):
         lines = [header]
         gap = gap_prefix
         if alerts:
             shown = ", ".join(alerts)
-            if len(alerts) < len(original_alerts):
-                shown += ", …"
+            if len(alerts) < total:
+                shown += f", +{total - len(alerts)} more"
             gap += " — " + shown
         lines.append(gap + gap_suffix)
         if stale:
@@ -263,11 +266,17 @@ def main() -> int:
               'RETURN DOCUMENT("project_registry", @pid)', {"pid": pid}, insecure)
     reg = reg[0] if reg and reg[0] else {}
 
-    alerts = aql(host, db, auth, """
-        FOR d IN drift_alerts
-          FILTER d.project_id == @pid AND d.status == "open"
-          SORT d.detected_at LIMIT 10
-          RETURN {req: d.req_id, gap: d.gap_description}""", {"pid": pid}, insecure)
+    # The total and the ids listed are separate facts: counting the ids reported
+    # "10" for every project with more than ten gaps.
+    gaps = aql(host, db, auth, """
+        LET gaps = (
+          FOR d IN drift_alerts
+            FILTER d.project_id == @pid AND d.status == "open"
+            SORT d.detected_at
+            RETURN {req: d.req_id}
+        )
+        RETURN {total: LENGTH(gaps), shown: SLICE(gaps, 0, 10)}""", {"pid": pid}, insecure)
+    gaps = gaps[0] if gaps else {"total": 0, "shown": []}
 
     feedback = aql(host, db, auth, """
         FOR p IN shared_patterns
@@ -313,10 +322,11 @@ def main() -> int:
 
     text, kept_top = compose_digest(
         f"[SHARED-MEMORY] Session digest for project '{pid}':",
-        f"  Open drift gaps: {len(alerts)}",
-        [a.get("req") or "?" for a in alerts],
+        f"  Open drift gaps: {gaps['total']}",
+        [a.get("req") or "?" for a in gaps["shown"]],
         staleness, feedback_lines, top_lines,
-        gap_suffix=f"   Last /prd-sync: {reg.get('last_sync') or 'never'}")
+        gap_suffix=f"   Last /prd-sync: {reg.get('last_sync') or 'never'}",
+        total_gaps=gaps["total"])
     try:
         log_recall(host, db, auth, pid,
                    [item["key"] for item in top[:kept_top] if item.get("key")],

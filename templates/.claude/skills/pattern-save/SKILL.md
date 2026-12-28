@@ -173,7 +173,10 @@ refreshes `last_used` when a pattern is applied.
 > LLM-derived edges (`pattern_addresses_requirement`, `requirement_depends_on`) are NOT built per-save
 > — they run as a periodic batch via `scripts/phase2b_extract.py`.
 
-### Phase 3 — Update project registry
+### Phase 3 — Register the project
+
+Writes who the project is, on the first save and after a rename. Do not write a pattern
+count: maintenance (`scripts/maintain.py`) sets `patterns_contributed` from the stored memories.
 
 ```
 Use tool: upsert-document
@@ -184,11 +187,7 @@ document_data: {
   "project_id": "<PROJECT_ID>",
   "project_name": "<PROJECT_NAME>",
   "project_type": "<project_type>",
-  "prd_path": "<PRD_FILE>",
-  "patterns_contributed": 1
-}
-update_data: {
-  "patterns_contributed": "<current count + 1>"
+  "prd_path": "<PRD_FILE>"
 }
 ```
 

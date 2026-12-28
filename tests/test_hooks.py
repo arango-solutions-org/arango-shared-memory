@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(REPO, "templates", ".claude", "hooks")
@@ -1198,14 +1199,15 @@ class TestDigestCap(unittest.TestCase):
         top = ["    - a pattern"]
         bare, _ = self._digest(cap=10**9, feedback=[], top=[], alerts=["REQ-001"])
         short = bare.replace(self.mod.PROTOCOL_FULL, self.mod.PROTOCOL_SHORT)
-        # A trimmed id list keeps a trailing ellipsis, so the cap has to fit
-        # "REQ-001, …" or the last id is dropped with the one that did not fit.
-        text, _kept = self._digest(cap=len(short) + len(", …"), feedback=feedback, top=top)
+        # A trimmed id list says how many it leaves out, so the cap has to fit
+        # "REQ-001, +1 more" or the last id is dropped with the one that did not fit.
+        text, _kept = self._digest(cap=len(short) + len(", +1 more"), feedback=feedback, top=top,
+                                   alerts=["REQ-001", "REQ-002-LONGER-THAN-THE-NOTE"])
         self.assertNotIn("guidance", text)
         self.assertNotIn("a pattern", text)
         self.assertIn("REQ-001", text)
         self.assertNotIn("REQ-002", text)
-        self.assertIn("…", text)
+        self.assertIn("REQ-001, +1 more", text)
         self.assertIn("⚠ PRD changed", text)
 
     def test_staleness_is_the_last_line_dropped(self):
@@ -1218,6 +1220,46 @@ class TestDigestCap(unittest.TestCase):
         self.assertNotIn("REQ-001", text)
         self.assertIn("Last /prd-sync", text)
         self.assertIn("worked or failed", text)
+
+    def _main_with_open_gaps(self, total):
+        """Run main() against a database holding ``total`` open alerts."""
+        mod = self.mod
+        gaps = [{"req": f"REQ-{n:03d}"} for n in range(1, total + 1)]
+
+        def fake_aql(_host, _db, _auth, query, *_args, **_kwargs):
+            if "project_registry" in query:
+                return [{"last_sync": "2026-12-01T00:00:00Z"}]
+            if "drift_alerts" in query:
+                # Honour the query: what it does not ask for, it does not get.
+                if "LENGTH(gaps)" not in query:
+                    return gaps[:10]
+                return [{"total": total, "shown": gaps[:10]}]
+            return []
+
+        out = io.StringIO()
+        with mock.patch.multiple(
+                mod, aql=fake_aql, capture_queue_notice=lambda: None,
+                log_recall=lambda *a, **k: None,
+                parse_claude_md=lambda *a, **k: {"project_id": "demo"}), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(mod.main(), 0)
+        return next(line for line in out.getvalue().splitlines()
+                    if "Open drift gaps" in line)
+
+    def test_the_gap_count_is_the_total_not_the_number_listed(self):
+        """REQ-030: r2g had 16 open gaps on 2026-12-28 and the digest said 10."""
+        line = self._main_with_open_gaps(16)
+        self.assertIn("Open drift gaps: 16 — REQ-001,", line)
+        self.assertIn("REQ-010, +6 more", line)
+        self.assertNotIn("REQ-011", line)
+
+    def test_a_complete_gap_list_says_nothing_about_more(self):
+        line = self._main_with_open_gaps(10)
+        self.assertIn("Open drift gaps: 10 — REQ-001,", line)
+        self.assertNotIn("more", line)
+
+    def test_no_open_gaps_prints_a_bare_zero(self):
+        self.assertIn("Open drift gaps: 0   Last /prd-sync:", self._main_with_open_gaps(0))
 
     def test_the_recall_log_records_only_the_memories_printed(self):
         """main() must log the top-ranked keys the cap kept, not every key fetched."""
