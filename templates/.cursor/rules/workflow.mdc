@@ -41,6 +41,9 @@ alwaysApply: true
 - Memory types: `pattern` (default), `feedback` (include `why` and `how_to_apply`),
   `user`, `project`, `reference`. Only save verified successes; never save secrets or
   client-specific data.
+- Save to shared memory only what a teammate would benefit from. Guidance about this person
+  alone (how they like to work, their setup) goes in a Cursor user rule instead; a standing
+  rule for this repo goes in its checked-in instructions.
 
 ## Session end
 - Remind the user to run `/prd-sync` if implementation files (or the PRD) changed.

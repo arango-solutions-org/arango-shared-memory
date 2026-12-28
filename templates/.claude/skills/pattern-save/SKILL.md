@@ -25,7 +25,7 @@ triage them — this is where LLM judgment enters; the hook deliberately has non
 
 1. Read each queue file. For every candidate decide: **save** (a real, reusable lesson —
    continue with the normal flow below; corrections usually become `feedback` memories with
-   why + how_to_apply), or **discard** (session-specific noise, transient env issues, or
+   why + how_to_apply, and personal ones go to your own memory per Phase 0), or **discard** (session-specific noise, transient env issues, or
    something shared memory already has — check with /pattern-search first).
 2. Delete each queue file once its candidates are dispatched (`rm .pattern-capture-queue/<f>.json`).
    Never leave triaged files behind; the SessionStart digest nags about them until gone.
@@ -41,7 +41,27 @@ Save a verified reusable lesson or discard the commit. `saved_by` is the person
 triaging, not the commit author. Delete each file once its candidates are
 dispatched. An empty triage is a good outcome.
 
-### Phase 0 — Gather context
+### Phase 0 — Decide where it belongs
+
+Shared memory is read by every teammate's sessions in every project. Ask one question:
+**would a teammate, in this repo or another, be better off knowing this?**
+
+- **No — it is about this person.** How they like to work or be answered, their role, their
+  machine, accounts or private setup. Save it to your own memory instead (Claude Code: its
+  auto-memory; Cursor: a user rule) and stop here. In shared memory it would reach other
+  people's sessions as guidance meant for them.
+- **Yes, as a rule for this repo.** Something every session here must follow belongs in the
+  repo's checked-in instructions (CLAUDE.md, AGENTS.md or `.claude/rules/`), proposed as a
+  change. Memory is context, not enforcement. A memory may also record the lesson behind it.
+- **Yes — repo history or state.** A decision, an incident or in-flight state that teammates
+  on this repo would want: save it here with this `project_id`. It appears in this project's
+  session digest.
+- **Yes — it transfers.** It would help in a different repo: save it here. This is what shared
+  memory is for.
+
+Do not save the same thing in both places: one copy goes stale while the other is updated.
+
+### Phase 0b — Gather context
 
 First decide the **memory type** (infer from context; ask only if genuinely ambiguous):
 - `pattern` (default) — a solved problem + verified solution
@@ -49,7 +69,8 @@ First decide the **memory type** (infer from context; ask only if genuinely ambi
   (save successes too — otherwise future sessions drift away from validated approaches).
   REQUIRES two extra fields: **why** (the reason behind the guidance) and
   **how_to_apply** (concrete instructions for applying it next time).
-- `user` — durable facts about who the user is (role, expertise, preferences)
+- `user` — durable facts about who the user is (role, expertise, preferences). These are
+  almost always personal (Phase 0): save one here only when teammates need it too
 - `project` — in-flight project state, decisions, constraints (convert relative dates to absolute)
 - `reference` — pointer to an external system/dashboard/document
 

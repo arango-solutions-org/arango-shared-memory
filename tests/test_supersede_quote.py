@@ -1,4 +1,7 @@
-"""A supersede edge carries a scrubbed quote, and the schema names that field."""
+"""A supersede edge carries a scrubbed quote, and the schema names that field.
+
+The edge is built by curate.py, which applies reviewed duplicates; phase3_lifecycle.py
+built it until it stopped superseding unattended."""
 
 import importlib.util
 import os
@@ -16,7 +19,7 @@ def _load(path, name):
 
 class TestSupersedeEdge(unittest.TestCase):
     def setUp(self):
-        self.m = _load(os.path.join(REPO, "scripts", "phase3_lifecycle.py"), "phase3_lifecycle")
+        self.m = _load(os.path.join(REPO, "scripts", "curate.py"), "curate")
 
     def test_the_edge_quotes_the_newer_memory(self):
         token = "ghp_" + ("c" * 20)

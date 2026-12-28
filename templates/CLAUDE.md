@@ -36,8 +36,10 @@ This project uses autonomous drift detection with enforcement. Registered automa
    mark a result applied just to clear the gate — that inflates `usage_count` and corrupts
    success-rate ranking for everyone else.
 2. After fixing a drift gap or discovering a reusable technique: run `/pattern-save`.
-3. When the user corrects you or confirms an approach worked: save it as a `feedback`
-   memory (with why + how_to_apply) so the guidance persists across sessions.
+3. When the user corrects you or confirms an approach worked, save it as a `feedback`
+   memory (with why + how_to_apply) so the guidance persists across sessions. If a teammate
+   would benefit, use `/pattern-save`. If it is about this person only (how they like to
+   work, their setup), use your own memory instead. `/pattern-save` Phase 0 has the rule.
 4. At the end of any session that touched implementation files: run `/prd-sync`.
 
 ## PRD location
@@ -76,4 +78,5 @@ Before ending any session:
 - [ ] Run /prd-sync if any implementation files (or the PRD) were modified — the Stop
       gate enforces this while the drift queue is non-empty
 - [ ] Run /pattern-save for any technique worth sharing
-- [ ] Save feedback memories for any correction/confirmation the user gave
+- [ ] Save feedback memories for any correction/confirmation the user gave (shared if a
+      teammate would benefit, your own memory if personal)
