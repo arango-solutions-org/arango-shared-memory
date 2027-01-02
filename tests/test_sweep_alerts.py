@@ -324,7 +324,8 @@ class TestCli(SweepCase):
 
         def fake_aql(host, db, auth, query, bind_vars=None, insecure=False):
             seen.update(query=query, bind_vars=bind_vars, db=db)
-            return [{"req_id": "A", "evidence": "src/mod.py:20", "commit": self.stamp}]
+            return [{"req_id": "A", "evidence": "src/mod.py:20", "commit": self.stamp,
+                     "detected_at": "2026-08-03T10:00:00Z"}]
 
         fake = types.SimpleNamespace(
             parse_claude_md=lambda: {"project_id": "proj-x"},
@@ -336,6 +337,9 @@ class TestCli(SweepCase):
         self.assertEqual(seen["bind_vars"], {"pid": "proj-x"})
         self.assertIn('a.status == "open"', seen["query"])
         self.assertIn("a.commit", seen["query"])
+        # Without the stored date the caller cannot pass it back, and the write resets it.
+        self.assertIn("a.detected_at", seen["query"])
+        self.assertEqual(out["alerts"][0]["detected_at"], "2026-08-03T10:00:00Z")
 
     def test_the_hooks_it_imports_ship_beside_it(self):
         # --from-db resolves session_recall from ../../hooks in both installs.
