@@ -59,6 +59,18 @@ class TestBranchGuard(unittest.TestCase):
         self.assertIn('"last_sync_branch"', self.src)
         self.assertIn('"last_sync_commit"', self.src)
 
+    def test_writes_to_an_existing_alert_keep_its_detection_date(self):
+        """detected_at says when a gap was FIRST found. A server that fills in "now" for
+        an omitted value reset it on every close, re-cite and stamp, so months-old gaps
+        looked new. Every instruction that writes to an existing alert must pass it."""
+        phase4 = self.src.split("### Phase 4 ", 1)[1].split("### Phase 4b", 1)[0]
+        close = phase4.split('\nstatus: "closed"', 1)[1].split("```", 1)[0]
+        self.assertIn('detected_at: "<the stored value>"', close)
+        for status in ("remap", "clean", "needs_look"):
+            rule = phase4.split(f"- **`{status}`**", 1)[1].split("\n- **", 1)[0]
+            self.assertIn("`detected_at`", rule, f"{status} rule drops detected_at")
+        self.assertNotIn('detected_at: "<ISO timestamp>"', phase4)
+
 
 if __name__ == "__main__":
     unittest.main()

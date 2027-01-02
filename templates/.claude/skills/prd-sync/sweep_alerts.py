@@ -36,13 +36,15 @@ Citations are parsed from the alert's ``evidence`` text: ``path/to/file.py:NN``,
 Input:
     --from-db             fetch this project's open alerts directly (credentials and
                           PROJECT_ID resolve exactly as the SessionStart hook does)
-    stdin                 otherwise: {"alerts": [{"req_id", "evidence", "commit"}, ...]}
+    stdin                 otherwise: {"alerts": [{"req_id", "evidence", "commit",
+                          "detected_at"}, ...]}
     --base origin/main    the default branch. A re-stamp is offered only when every
                           cited file is identical to it, and stamps ITS commit: a
                           branch commit can be squashed away and never reach main.
 
 stdout: JSON. Per alert: ``status`` (clean | remap | needs_look), per-citation
-verdicts, ``suggested_evidence`` for a remap, and ``restamp`` ({branch, commit} or
+verdicts, ``suggested_evidence`` for a remap, ``detected_at`` as stored (pass it back
+with every write to the alert), and ``restamp`` ({branch, commit} or
 null with ``restamp_blocked`` saying why). Exit 0 = every alert clean, 1 = at least
 one remap or needs_look, 2 = malformed input, no git, or the fetch failed.
 
@@ -251,7 +253,7 @@ def sweep_alert(git: Git, alert, base_commit, base_branch):
     cites = parse_citations(evidence)
     results = [check_citation(git, commit, p, s, e, t) for p, s, e, t in cites]
     out = {"req_id": alert.get("req_id"), "stamped_commit": alert.get("commit"),
-           "citations": results}
+           "detected_at": alert.get("detected_at"), "citations": results}
     verdicts = {r["verdict"] for r in results}
     if not results:
         out.update(status="needs_look", detail="no file:line citation found in evidence")
@@ -303,7 +305,7 @@ def fetch_alerts():
           FILTER a.project_id == @pid AND a.status == "open"
           SORT a.req_id
           RETURN {req_id: a.req_id, evidence: a.evidence, commit: a.commit,
-                  branch: a.branch}""", {"pid": pid}, insecure)
+                  branch: a.branch, detected_at: a.detected_at}""", {"pid": pid}, insecure)
 
 
 def main(argv=None) -> int:

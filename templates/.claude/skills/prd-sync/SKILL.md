@@ -189,8 +189,8 @@ python3 "${CLAUDE_SKILL_DIR}/sweep_alerts.py" --from-db --base "origin/${DEFAULT
 It fetches this project's open alerts itself, with the credentials the SessionStart hook
 uses, so its coverage does not depend on anyone transcribing them. If it exits 2 with a
 fetch error, run the Phase 1 alerts query through MCP instead and pipe the rows in on stdin
-as `{"alerts": [{"req_id", "evidence", "commit"}, ...]}`. Drop `--base` when there is no
-`origin`.
+as `{"alerts": [{"req_id", "evidence", "commit", "detected_at"}, ...]}`. Drop `--base`
+when there is no `origin`.
 
 For each alert, stage 1 asks git whether each cited file has changed since the alert's
 stamped `commit`. Only for files that have, stage 2 maps the cited line from that commit
@@ -276,7 +276,7 @@ classification: "MISSING" | "PARTIAL"
 status: "open"
 evidence: "<file:line or empty>"
 gap_description: "<what is missing>"
-detected_at: "<ISO timestamp>"
+detected_at: "<now for a new alert; the stored value for an existing one>"
 branch: "<BRANCH from Phase 0>"
 commit: "<COMMIT from Phase 0>"
 ```
@@ -284,6 +284,13 @@ commit: "<COMMIT from Phase 0>"
 It is idempotent on `<PROJECT_ID>_<REQ_ID>`: identity (`project_id`/`req_id`) is
 preserved and only the fields you pass are merged on re-detection, so re-running
 `/prd-sync` keeps each alert's identity and its provenance edge.
+
+**`detected_at` is when the gap was first found, not when it was last seen.** Pass the
+stored value on every write to an alert that already exists: a re-detection, a close, a
+re-cite or a stamp. The Phase 2.6 sweep reports it for each open alert; for one that is
+not open, read it from `drift_alerts`. Do not leave it out: older servers then overwrite
+it with the current time, and a gap found months ago looks new to the digest and to
+`triage.py`.
 
 For each IMPLEMENTED requirement where a previous alert was open, close it with the
 same tool (pass `status: "closed"` and the closing evidence):
@@ -293,6 +300,7 @@ Use tool: save-drift-alert
 project_id: "<PROJECT_ID>"
 req_id: "<REQ-NNN>"
 status: "closed"
+detected_at: "<the stored value>"
 closed_at: "<ISO timestamp>"
 closed_evidence: "<file:line>"
 branch: "<BRANCH from Phase 0>"
@@ -319,17 +327,18 @@ commit: "<COMMIT from Phase 0>"
 `branch`/`commit`. When `restamp` is `null`, write nothing for that alert and report
 `restamp_blocked`. The next sweep from the default branch will pick it up.
 
-- **`remap`**: re-cite it. Pass `evidence: <suggested_evidence>`, and put a one-line
-  re-cite note at the front of `gap_description` (old → new pointer, and the commit or PR
-  that moved it). Keep the earlier history after that note. `gap_description` is
+- **`remap`**: re-cite it. Pass the sweep's `detected_at` and
+  `evidence: <suggested_evidence>`, and put a one-line re-cite note at the front of
+  `gap_description` (old → new pointer, and the commit or PR that moved it). Keep the earlier history after that note. `gap_description` is
   replaced, not merged, so the history must be in the value you pass.
-- **`clean`**: advance the stamp only. Pass `req_id`, `status: "open"` and the `restamp`
-  `branch`/`commit`, and nothing else; the evidence and description are kept. This is
-  what keeps the next stage 1 cheap. An alert left stamped at an old commit is flagged
+- **`clean`**: advance the stamp only. Pass `req_id`, `status: "open"`, the sweep's
+  `detected_at` and the `restamp` `branch`/`commit`, and nothing else; the evidence and
+  description are kept. This is what keeps the next stage 1 cheap. An alert left stamped at an old commit is flagged
   again on every sync that touches its files, even when nothing in it moved, and a check
   that flags everything soon gets ignored.
-- **`needs_look`**: re-cite only after the Phase 2.6 instructions for it have passed
-  `check_evidence.py`. Until then, list it in the report under its own heading.
+- **`needs_look`**: re-cite, with the sweep's `detected_at`, only after the Phase 2.6
+  instructions for it have passed `check_evidence.py`. Until then, list it in the report
+  under its own heading.
   Do not close an alert because its pointer broke. A broken pointer says where the code
   went, not that the gap is gone.
 
